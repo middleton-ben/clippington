@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" width="720" alt="Clipframe on a web page: the whole page is outlined, holding Space outlines the section under the pointer, the arrow keys step down to a single paragraph, Shift adds padding, and a click saves the paragraph with rounded corners, a fine border and a soft shadow">
+  <img src="docs/demo.gif" width="720" alt="Clipframe on apple.com: the whole page is outlined, holding Space outlines the Shop gifts button, the arrow keys widen the outline to the hero section and step back down to the button, Shift adds padding, and a click saves the button with rounded corners, a fine border and a soft shadow">
 </p>
 
 ## What it does
