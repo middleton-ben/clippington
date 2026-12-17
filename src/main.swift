@@ -1,4 +1,4 @@
-// Clipframe: a menu bar screenshot tool.
+// Clippington: a menu bar screenshot tool.
 // Hover highlights the page (a browser's web content) or the window under the cursor.
 // Hold Space to highlight individual UI elements; scroll or use ↑/↓ to widen or narrow.
 // Hold Shift to add 16pt of padding in the surrounding background colour.
@@ -627,13 +627,13 @@ enum Saver {
         }
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
-            throw NSError(domain: "Clipframe", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
+            throw NSError(domain: "Clippington", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
         }
         // DPI metadata so a 2x capture opens at its on-screen size in Preview, Figma, Keynote, etc.
         let props = [kCGImagePropertyDPIWidth: 72 * scale, kCGImagePropertyDPIHeight: 72 * scale] as CFDictionary
         CGImageDestinationAddImage(dest, img, props)
         guard CGImageDestinationFinalize(dest) else {
-            throw NSError(domain: "Clipframe", code: 2, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
+            throw NSError(domain: "Clippington", code: 2, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
         }
         try (data as Data).write(to: url)
         if UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true {
@@ -666,9 +666,9 @@ enum Permissions {
         if !ax { missing.append("Accessibility (to find elements under the cursor and read Space/Esc)") }
         if !screen { missing.append("Screen & System Audio Recording (to capture pixels)") }
         let a = NSAlert()
-        a.messageText = "Clipframe needs permission"
-        a.informativeText = "Turn on Clipframe in System Settings → Privacy & Security for:\n\n• " + missing.joined(separator: "\n• ")
-            + "\n\nScreen Recording only takes effect after you quit and reopen Clipframe."
+        a.messageText = "Clippington needs permission"
+        a.informativeText = "Turn on Clippington in System Settings → Privacy & Security for:\n\n• " + missing.joined(separator: "\n• ")
+            + "\n\nScreen Recording only takes effect after you quit and reopen Clippington."
         a.addButton(withTitle: "Open System Settings")
         a.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
@@ -693,9 +693,65 @@ func registerHotKey() {
     RegisterEventHotKey(UInt32(kVK_ANSI_2), UInt32(cmdKey | shiftKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
 }
 
+// MARK: - Menu bar icon
+
+/// The menu bar icon: a bow tie whose knot has viewfinder corners cut out of it, drawn at 18 × 18
+/// points. It is a template image, so macOS colours it for light and dark menu bars and for the
+/// highlight while the menu is open.
+func menuBarImage() -> NSImage {
+    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        let cx: CGFloat = 9, cy: CGFloat = 9
+        func wing(_ dir: CGFloat) -> CGPath {
+            // The wing starts just outside the clear ring around the knot, so the ring never cuts it.
+            let inner = cx + dir * 4.2, outer = cx + dir * 8.4
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: inner, y: cy - 1.9))
+            p.addLine(to: CGPoint(x: outer, y: cy - 5.3))
+            p.addQuadCurve(to: CGPoint(x: outer, y: cy + 5.3), control: CGPoint(x: outer - dir * 1.4, y: cy))
+            p.addLine(to: CGPoint(x: inner, y: cy + 1.9))
+            p.closeSubpath()
+            return p
+        }
+        func rounded(_ r: CGRect, _ radius: CGFloat) -> CGPath {
+            CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        func corner(_ sel: CGRect, topLeft: Bool, arm: CGFloat) -> CGPath {
+            let (x, y, d): (CGFloat, CGFloat, CGFloat) = topLeft ? (sel.minX, sel.minY, 1) : (sel.maxX, sel.maxY, -1)
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: x, y: y + d * arm))
+            p.addLine(to: CGPoint(x: x, y: y))
+            p.addLine(to: CGPoint(x: x + d * arm, y: y))
+            return p.copy(strokingWithWidth: 1.0, lineCap: .round, lineJoin: .round, miterLimit: 10)
+        }
+        ctx.setFillColor(NSColor.black.cgColor)
+        for dir in [CGFloat(-1), 1] {
+            // A thin stroke rounds the wing's points, as on the app icon. The stroke and the body are
+            // filled one at a time: filled as one path, their opposite windings cancel and leave a hole.
+            let w = wing(dir)
+            ctx.addPath(w.copy(strokingWithWidth: 1.0, lineCap: .round, lineJoin: .round, miterLimit: 10)); ctx.fillPath()
+            ctx.addPath(w); ctx.fillPath()
+        }
+        let knot = CGRect(x: 6, y: 6, width: 6, height: 6)
+        // A clear ring around the knot keeps it apart from the wings.
+        ctx.setBlendMode(.clear)
+        ctx.addPath(rounded(knot.insetBy(dx: -0.9, dy: -0.9), 2.5)); ctx.fillPath()
+        ctx.setBlendMode(.normal)
+        ctx.addPath(rounded(knot, 1.7)); ctx.fillPath()
+        // The viewfinder corners are cut out of the knot.
+        ctx.setBlendMode(.clear)
+        let sel = knot.insetBy(dx: 1.5, dy: 1.5)
+        ctx.addPath(corner(sel, topLeft: true, arm: 1.5)); ctx.addPath(corner(sel, topLeft: false, arm: 1.5)); ctx.fillPath()
+        return true
+    }
+    image.isTemplate = true
+    image.accessibilityDescription = "Clippington"
+    return image
+}
+
 // MARK: - Update check
 
-/// Asks GitHub once a day whether a newer release of Clipframe exists. It sends nothing but the
+/// Asks GitHub once a day whether a newer release of Clippington exists. It sends nothing but the
 /// request itself, and never downloads or installs anything: a newer release only adds an
 /// "Update Available" item to the menu, which opens the release page.
 final class Updater {
@@ -717,7 +773,7 @@ final class Updater {
     func check(done: ((Release?, Bool) -> Void)? = nil) {
         var request = URLRequest(url: Self.releasesAPI, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("Clipframe/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        request.setValue("Clippington/\(currentVersion)", forHTTPHeaderField: "User-Agent")
         URLSession.shared.dataTask(with: request) { data, _, error in
             var newer: Release?
             let ok = error == nil && data != nil
@@ -751,7 +807,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = Self.menuBarIcon()
+        item.button?.image = menuBarImage()
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -763,7 +819,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         if let update = Updater.shared.available {
-            menu.addItem(withTitle: "Update Available: Clipframe \(update.version)…", action: #selector(openUpdate), keyEquivalent: "")
+            menu.addItem(withTitle: "Update Available: Clippington \(update.version)…", action: #selector(openUpdate), keyEquivalent: "")
             menu.addItem(.separator())
         }
         let cap = NSMenuItem(title: "Capture", action: #selector(capture), keyEquivalent: "2")
@@ -786,37 +842,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         default: login.state = .off
         }
         menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
-        menu.addItem(withTitle: "Quit Clipframe", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: "Quit Clippington", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
-    }
-
-    /// The app icon reduced to one colour: corner marks at the top-left and bottom-right around a
-    /// big rounded square. The square fades from solid to faint, a hint of the icon's gradient.
-    /// As a template image, macOS colours it to match the menu bar, light or dark, and keeps the fade.
-    static func menuBarIcon() -> NSImage {
-        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
-            let ctx = NSGraphicsContext.current!.cgContext
-            let frame = CGRect(x: 1.5, y: 1.5, width: 15, height: 15)
-            let arm: CGFloat = 4.2
-            let corners = CGMutablePath()
-            corners.move(to: CGPoint(x: frame.minX, y: frame.minY + arm))
-            corners.addLine(to: CGPoint(x: frame.minX, y: frame.minY))
-            corners.addLine(to: CGPoint(x: frame.minX + arm, y: frame.minY))
-            corners.move(to: CGPoint(x: frame.maxX, y: frame.maxY - arm))
-            corners.addLine(to: CGPoint(x: frame.maxX, y: frame.maxY))
-            corners.addLine(to: CGPoint(x: frame.maxX - arm, y: frame.maxY))
-            ctx.setStrokeColor(NSColor.black.cgColor)
-            ctx.addPath(corners); ctx.setLineWidth(1.6); ctx.setLineCap(.round); ctx.setLineJoin(.round); ctx.strokePath()
-            let square = frame.insetBy(dx: 3.2, dy: 3.2)
-            ctx.addPath(CGPath(roundedRect: square, cornerWidth: square.width * 0.226, cornerHeight: square.width * 0.226, transform: nil))
-            ctx.clip()
-            let fade = CGGradient(colorsSpace: nil, colors: [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0.35)] as CFArray, locations: [0, 1])!
-            ctx.drawLinearGradient(fade, start: CGPoint(x: square.minX, y: square.minY), end: CGPoint(x: square.maxX, y: square.maxY), options: [])
-            return true
-        }
-        img.isTemplate = true
-        img.accessibilityDescription = "Clipframe"
-        return img
     }
 
     @objc func capture() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Capturer.shared.start() } }
@@ -828,11 +855,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             let alert = NSAlert()
             alert.messageText = "Couldn't change Launch at Login"
-            alert.informativeText = "\(error.localizedDescription)\n\nYou can add Clipframe yourself in System Settings → General → Login Items & Extensions."
+            alert.informativeText = "\(error.localizedDescription)\n\nYou can add Clippington yourself in System Settings → General → Login Items & Extensions."
             NSApp.activate(ignoringOtherApps: true)
             alert.runModal()
         }
-        // macOS can need the person to switch Clipframe on in System Settings before it opens at login.
+        // macOS can need the person to switch Clippington on in System Settings before it opens at login.
         if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
     @objc func openUpdate() { if let u = Updater.shared.available { NSWorkspace.shared.open(u.page) } }
@@ -840,15 +867,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Updater.shared.check { newer, ok in
             let alert = NSAlert()
             if let newer {
-                alert.messageText = "Clipframe \(newer.version) is available"
+                alert.messageText = "Clippington \(newer.version) is available"
                 alert.informativeText = "You have version \(Updater.shared.currentVersion). The download page explains how to update."
                 alert.addButton(withTitle: "Open Download Page"); alert.addButton(withTitle: "Later")
             } else if ok {
-                alert.messageText = "Clipframe is up to date"
+                alert.messageText = "Clippington is up to date"
                 alert.informativeText = "Version \(Updater.shared.currentVersion) is the newest release."
             } else {
                 alert.messageText = "Couldn't check for updates"
-                alert.informativeText = "Clipframe couldn't reach GitHub. Check your internet connection and try again."
+                alert.informativeText = "Clippington couldn't reach GitHub. Check your internet connection and try again."
             }
             NSApp.activate(ignoringOtherApps: true)
             if alert.runModal() == .alertFirstButtonReturn, let newer { NSWorkspace.shared.open(newer.page) }
@@ -863,9 +890,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 // Two command-line modes for testing the image pipeline without taking a screenshot:
-//   Clipframe --style in.png out.png [scale]   applies the corner, border and shadow styling
-//   Clipframe --pad in.png out.png             treats the outer 32px as the surroundings and pads with their colour
-//   Clipframe --check-update                   asks GitHub for the newest release, as the daily check does
+//   Clippington --style in.png out.png [scale]   applies the corner, border and shadow styling
+//   Clippington --pad in.png out.png             treats the outer 32px as the surroundings and pads with their colour
+//   Clippington --check-update                   asks GitHub for the newest release, as the daily check does
 let args = CommandLine.arguments
 if args.count >= 2, args[1] == "--check-update" {
     // Test: asks GitHub as the app does, and reports what it found.
