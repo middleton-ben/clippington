@@ -1,0 +1,759 @@
+// Clipframe: a menu bar screenshot tool.
+// Hover highlights the page (a browser's web content) or the window under the cursor.
+// Hold Space to highlight individual UI elements; scroll or use ↑/↓ to widen or narrow.
+// Hold Shift to add 16pt of padding in the surrounding background colour.
+// Click to capture. Every capture gets a rounded corner, a hairline border and a soft shadow,
+// and is saved to the Desktop (or Downloads) and copied to the clipboard.
+
+import Cocoa
+import Carbon.HIToolbox
+import ScreenCaptureKit
+import ApplicationServices
+import UniformTypeIdentifiers
+
+// MARK: - Style
+
+enum Style {
+    static let cornerRadius: CGFloat = 12      // points
+    static let borderWidth: CGFloat = 1        // points
+    static let borderAlpha: CGFloat = 0.10
+    static let padding: CGFloat = 24           // transparent margin that holds the shadow
+    static let shiftPadding: CGFloat = 16      // background-coloured padding added while Shift is held
+    // (y offset, blur, alpha) in points: a tight contact shadow plus a soft ambient one
+    static let shadows: [(CGFloat, CGFloat, CGFloat)] = [(1, 3, 0.08), (6, 18, 0.10)]
+}
+
+// MARK: - Coordinates
+// AX and CGWindowList use a top-left origin on the primary display; AppKit uses bottom-left.
+
+func primaryHeight() -> CGFloat { NSScreen.screens.first?.frame.height ?? 0 }
+func cgToNS(_ r: CGRect) -> NSRect { NSRect(x: r.minX, y: primaryHeight() - r.maxY, width: r.width, height: r.height) }
+func nsToCG(_ p: NSPoint) -> CGPoint { CGPoint(x: p.x, y: primaryHeight() - p.y) }
+
+// MARK: - Accessibility helpers
+
+func axAttr(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
+    var v: CFTypeRef?
+    return AXUIElementCopyAttributeValue(el, name as CFString, &v) == .success ? v : nil
+}
+func axRole(_ el: AXUIElement) -> String? { axAttr(el, kAXRoleAttribute) as? String }
+func axParent(_ el: AXUIElement) -> AXUIElement? {
+    guard let v = axAttr(el, kAXParentAttribute), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+    return (v as! AXUIElement)
+}
+func axFrame(_ el: AXUIElement) -> CGRect? {
+    guard let p = axAttr(el, kAXPositionAttribute), let s = axAttr(el, kAXSizeAttribute) else { return nil }
+    var pt = CGPoint.zero, sz = CGSize.zero
+    guard AXValueGetValue(p as! AXValue, .cgPoint, &pt), AXValueGetValue(s as! AXValue, .cgSize, &sz) else { return nil }
+    return CGRect(origin: pt, size: sz)
+}
+
+struct WindowInfo { let id: CGWindowID; let pid: pid_t; let bounds: CGRect }
+
+func windowUnder(_ p: CGPoint) -> WindowInfo? {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
+    let me = getpid()
+    for w in list {
+        guard (w[kCGWindowLayer as String] as? Int) == 0,
+              let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+              let bd = w[kCGWindowBounds as String],
+              let r = CGRect(dictionaryRepresentation: bd as! CFDictionary),
+              let num = w[kCGWindowNumber as String] as? CGWindowID else { continue }
+        if (w[kCGWindowAlpha as String] as? Double ?? 1) < 0.05 { continue }
+        if r.contains(p) { return WindowInfo(id: num, pid: pid, bounds: r) }
+    }
+    return nil
+}
+
+// MARK: - Target resolution
+
+struct Target {
+    enum Kind { case window, region }
+    let kind: Kind
+    let rect: CGRect          // global, top-left origin, points
+    let windowID: CGWindowID
+    let label: String
+    var isElement = false     // a Space-mode element (not the page or a whole window)
+}
+
+final class Resolver {
+    private var primed = Set<pid_t>()
+    private var chain: [(CGRect, String)] = []
+    private(set) var depth = 0
+
+    private func app(_ pid: pid_t) -> AXUIElement {
+        let a = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(a, 0.25)
+        if !primed.contains(pid) {
+            // Chrome and Electron only build their accessibility tree when asked.
+            AXUIElementSetAttributeValue(a, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            primed.insert(pid)
+        }
+        return a
+    }
+
+    private func element(at p: CGPoint, in w: WindowInfo) -> AXUIElement? {
+        var el: AXUIElement?
+        // Hit-test inside the owning app only, so our overlay never gets in the way.
+        guard AXUIElementCopyElementAtPosition(app(w.pid), Float(p.x), Float(p.y), &el) == .success else { return nil }
+        return el
+    }
+
+    /// Default mode: the outermost web area under the cursor (the page), else the window.
+    func pageTarget(at p: CGPoint) -> Target? {
+        guard let w = windowUnder(p) else { return nil }
+        var page: CGRect?
+        var cur = element(at: p, in: w)
+        var n = 0
+        while let c = cur, n < 80 {
+            let role = axRole(c)
+            if role == "AXWindow" || role == "AXApplication" { break }
+            if role == "AXWebArea", let f = axFrame(c), f.width > 40, f.height > 40 { page = f }
+            cur = axParent(c); n += 1
+        }
+        if let f = page?.intersection(w.bounds), !f.isEmpty {
+            return Target(kind: .region, rect: f.integral, windowID: w.id, label: "Page")
+        }
+        return Target(kind: .window, rect: w.bounds, windowID: w.id, label: "Window")
+    }
+
+    /// Space mode: the element under the cursor, widened `depth` steps up its ancestors.
+    func elementTarget(at p: CGPoint) -> Target? {
+        guard let w = windowUnder(p) else { return nil }
+        var rects: [(CGRect, String)] = []
+        var cur = element(at: p, in: w)
+        var n = 0
+        while let c = cur, n < 80 {
+            let role = axRole(c) ?? "AXUnknown"
+            if role == "AXWindow" || role == "AXApplication" { break }
+            if let f0 = axFrame(c) {
+                let f = f0.intersection(w.bounds).integral
+                if f.width >= 4, f.height >= 4, f.contains(p) || f0.contains(p),
+                   rects.last.map({ !$0.0.equalTo(f) }) ?? true {
+                    rects.append((f, role.hasPrefix("AX") ? String(role.dropFirst(2)) : role))
+                }
+            }
+            cur = axParent(c); n += 1
+        }
+        if rects.last.map({ !$0.0.equalTo(w.bounds) }) ?? true { rects.append((w.bounds, "Window")) }
+        if chain.first.map({ !$0.0.equalTo(rects[0].0) }) ?? true { depth = 0 }
+        chain = rects
+        depth = min(max(depth, 0), chain.count - 1)
+        let (r, label) = chain[depth]
+        let isWindow = depth == chain.count - 1
+        return Target(kind: isWindow ? .window : .region, rect: r, windowID: w.id, label: label, isElement: !isWindow)
+    }
+
+    func widen(_ step: Int) { depth = min(max(depth + step, 0), max(chain.count - 1, 0)) }
+    func resetDepth() { depth = 0; chain = [] }
+}
+
+// MARK: - Overlay
+
+final class OverlayPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+final class OverlayView: NSView {
+    var highlight: NSRect?
+    var label = ""
+    var elementMode = false
+    var padding: CGFloat = 0
+    weak var controller: Capturer?
+    private var scrollAccum: CGFloat = 0
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
+
+    override func draw(_ dirty: NSRect) {
+        NSColor.clear.setFill(); bounds.fill()
+        let outer = highlight?.insetBy(dx: -padding, dy: -padding)
+        let dim = NSBezierPath(rect: bounds)
+        if let o = outer { dim.append(NSBezierPath(rect: o)); dim.windingRule = .evenOdd }
+        NSColor.black.withAlphaComponent(0.22).setFill(); dim.fill()
+
+        if let h = highlight, let o = outer {
+            let accent = NSColor.systemBlue
+            accent.withAlphaComponent(0.08).setFill(); o.fill()
+            let border = NSBezierPath(rect: o.insetBy(dx: 1, dy: 1)); border.lineWidth = 2
+            accent.setStroke(); border.stroke()
+            if padding > 0 {
+                // The thing itself, dashed, inside the padded area.
+                let inner = NSBezierPath(rect: h.insetBy(dx: 0.5, dy: 0.5)); inner.lineWidth = 1
+                inner.setLineDash([4, 3], count: 2, phase: 0)
+                accent.withAlphaComponent(0.8).setStroke(); inner.stroke()
+            }
+
+            let extra = padding > 0 ? "  + \(Int(padding)) padding" : ""
+            let text = "\(label)\(extra)  \(Int(o.width)) × \(Int(o.height))"
+            pill(text, at: NSPoint(x: o.minX, y: min(o.maxY + 6, bounds.maxY - 26)), bg: accent)
+        }
+        let hint = elementMode
+            ? "Click to capture element · ⇧ adds padding · Scroll or ↑↓ to widen/narrow · Release Space for page · Esc to cancel"
+            : "Click to capture page · ⇧ adds padding · Hold Space for elements · Esc to cancel"
+        let size = pillSize(hint)
+        pill(hint, at: NSPoint(x: bounds.midX - size.width / 2, y: 28), bg: NSColor.black.withAlphaComponent(0.75))
+    }
+
+    private var attrs: [NSAttributedString.Key: Any] {
+        [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white]
+    }
+    private func pillSize(_ s: String) -> NSSize {
+        let t = (s as NSString).size(withAttributes: attrs); return NSSize(width: t.width + 16, height: t.height + 8)
+    }
+    private func pill(_ s: String, at origin: NSPoint, bg: NSColor) {
+        let size = pillSize(s)
+        let r = NSRect(origin: NSPoint(x: max(4, min(origin.x, bounds.maxX - size.width - 4)), y: origin.y), size: size)
+        bg.setFill(); NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
+        (s as NSString).draw(at: NSPoint(x: r.minX + 8, y: r.minY + 4), withAttributes: attrs)
+    }
+
+    override func mouseDown(with event: NSEvent) { controller?.captureCurrent() }
+    override func rightMouseDown(with event: NSEvent) { controller?.cancel() }
+    override func scrollWheel(with event: NSEvent) {
+        guard elementMode else { return }
+        scrollAccum += event.scrollingDeltaY
+        let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 18 : 1
+        while abs(scrollAccum) >= threshold {
+            controller?.widen(scrollAccum > 0 ? 1 : -1)
+            scrollAccum -= scrollAccum > 0 ? threshold : -threshold
+        }
+    }
+}
+
+// MARK: - Key handling while the overlay is up (swallows Space/Esc/arrows so the app below never sees them)
+
+private let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
+    let c = Capturer.shared
+    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let t = c.keyTap { CGEvent.tapEnable(tap: t, enable: true) }
+        return Unmanaged.passUnretained(event)
+    }
+    guard c.isActive else { return Unmanaged.passUnretained(event) }
+    let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+    if type == .flagsChanged {
+        // Holding either Shift adds padding. The event still passes through.
+        if code == kVK_Shift || code == kVK_RightShift { c.setPadded(event.flags.contains(.maskShift)) }
+        return Unmanaged.passUnretained(event)
+    }
+    let down = type == .keyDown
+    switch code {
+    case kVK_Space: c.setElementMode(down); return nil
+    case kVK_Escape: if down { c.cancel() }; return nil
+    case kVK_UpArrow: if down { c.widen(1) }; return nil
+    case kVK_DownArrow: if down { c.widen(-1) }; return nil
+    case kVK_Return: if down { c.captureCurrent() }; return nil
+    default: return Unmanaged.passUnretained(event)
+    }
+}
+
+// MARK: - Capturer
+
+final class Capturer {
+    static let shared = Capturer()
+    private let resolver = Resolver()
+    private var panels: [OverlayPanel] = []
+    private var timer: Timer?
+    fileprivate var keyTap: CFMachPort?
+    private var tapSource: CFRunLoopSource?
+    private(set) var isActive = false
+    private var elementMode = false
+    private var padded = false
+    private var current: Target?
+    private var lastPoint = CGPoint(x: -1, y: -1)
+
+    func toggle() { isActive ? cancel() : start() }
+
+    func start() {
+        guard Permissions.ensure() else { return }
+        isActive = true
+        elementMode = false
+        padded = NSEvent.modifierFlags.contains(.shift)
+        resolver.resetDepth()
+        for screen in NSScreen.screens {
+            let p = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            p.level = .screenSaver
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = false
+            p.hidesOnDeactivate = false
+            p.isReleasedWhenClosed = false
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+            let v = OverlayView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            v.controller = self
+            p.contentView = v
+            p.setFrame(screen.frame, display: false)
+            p.orderFrontRegardless()
+            panels.append(p)
+        }
+        if let main = panels.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? panels.first {
+            main.makeKey()
+        }
+        installKeyTap()
+        lastPoint = CGPoint(x: -1, y: -1)
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
+        tick()
+    }
+
+    func cancel() {
+        guard isActive else { return }
+        isActive = false
+        timer?.invalidate(); timer = nil
+        if let t = keyTap { CGEvent.tapEnable(tap: t, enable: false) }
+        if let s = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
+        keyTap = nil; tapSource = nil
+        panels.forEach { $0.orderOut(nil) }
+        panels.removeAll()
+    }
+
+    private func installKeyTap() {
+        let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
+        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                                          eventsOfInterest: CGEventMask(mask), callback: keyTapCallback, userInfo: nil) else { return }
+        keyTap = tap
+        tapSource = CFMachPortCreateRunLoopSource(nil, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+    }
+
+    private func tick() {
+        let p = nsToCG(NSEvent.mouseLocation)
+        if p != lastPoint { lastPoint = p; refresh() }
+    }
+
+    private func refresh() {
+        current = elementMode ? resolver.elementTarget(at: lastPoint) : resolver.pageTarget(at: lastPoint)
+        let global = current.map { cgToNS($0.rect) }
+        for p in panels {
+            guard let v = p.contentView as? OverlayView else { continue }
+            v.elementMode = elementMode
+            v.padding = padded ? Style.shiftPadding : 0
+            v.label = current?.label ?? ""
+            v.highlight = global.map { NSRect(x: $0.minX - p.frame.minX, y: $0.minY - p.frame.minY, width: $0.width, height: $0.height) }
+            v.needsDisplay = true
+        }
+    }
+
+    func setElementMode(_ on: Bool) {
+        guard on != elementMode else { return }
+        elementMode = on
+        resolver.resetDepth()
+        refresh()
+    }
+
+    func setPadded(_ on: Bool) {
+        guard on != padded else { return }
+        padded = on
+        refresh()
+    }
+
+    func widen(_ step: Int) {
+        guard elementMode else { return }
+        resolver.widen(step)
+        refresh()
+    }
+
+    func captureCurrent() {
+        guard isActive else { return }
+        refresh()
+        guard let t = current else { cancel(); return }
+        let pad = padded
+        cancel()
+        Task { await Self.capture(t, padded: pad) }
+    }
+
+    private static func scale(for rect: CGRect) -> CGFloat {
+        let center = cgToNS(rect)
+        let mid = NSPoint(x: center.midX, y: center.midY)
+        return (NSScreen.screens.first { $0.frame.contains(mid) } ?? NSScreen.main)?.backingScaleFactor ?? 2
+    }
+
+    static func capture(_ t: Target, padded: Bool) async {
+        do {
+            // Give the overlay a frame to disappear.
+            try await Task.sleep(nanoseconds: 60_000_000)
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let s = scale(for: t.rect)
+            let cfg = SCStreamConfiguration()
+            cfg.showsCursor = false
+            cfg.captureResolution = .best
+            var image: CGImage
+
+            if t.kind == .window, let win = content.windows.first(where: { $0.windowID == t.windowID }) {
+                cfg.ignoreShadowsSingleWindow = true
+                cfg.width = Int((win.frame.width * s).rounded())
+                cfg.height = Int((win.frame.height * s).rounded())
+                image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: win), configuration: cfg)
+                if padded, let bg = Padder.innerEdgeColor(image) {
+                    image = Padder.pad(image, by: Int((Style.shiftPadding * s).rounded()), color: bg)
+                }
+            } else {
+                let mid = CGPoint(x: t.rect.midX, y: t.rect.midY)
+                guard let d = content.displays.first(where: { $0.frame.contains(mid) }) ?? content.displays.first else { return }
+                let r = t.rect.intersection(d.frame)
+                let mine = content.applications.filter { $0.processID == getpid() }
+                let filter = SCContentFilter(display: d, excludingApplications: mine, exceptingWindows: [])
+                // With padding, grab a slightly larger area so there's background around the element to sample.
+                let grab = padded ? r.insetBy(dx: -Style.shiftPadding, dy: -Style.shiftPadding).intersection(d.frame) : r
+                cfg.sourceRect = grab.offsetBy(dx: -d.frame.minX, dy: -d.frame.minY)
+                cfg.width = Int((grab.width * s).rounded())
+                cfg.height = Int((grab.height * s).rounded())
+                let big = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
+                // Where the element sits inside the grab, in pixels (top-left origin).
+                let inner = CGRect(x: ((r.minX - grab.minX) * s).rounded(), y: ((r.minY - grab.minY) * s).rounded(),
+                                   width: (r.width * s).rounded(), height: (r.height * s).rounded())
+                    .intersection(CGRect(x: 0, y: 0, width: big.width, height: big.height))
+                image = big.cropping(to: inner) ?? big
+                if padded {
+                    // An element sits on the page, so use the colour around it. A page or window has
+                    // nothing useful around it (browser chrome, desktop), so extend its own edge colour.
+                    let bg = (t.isElement ? Padder.ringColor(big, excluding: inner) : nil) ?? Padder.innerEdgeColor(image)
+                    if let bg { image = Padder.pad(image, by: Int((Style.shiftPadding * s).rounded()), color: bg) }
+                }
+            }
+
+            let styled = Styler.style(image, scale: s)
+            let url = try Saver.save(styled, scale: s)
+            await MainActor.run { Feedback.captured(url) }
+        } catch {
+            await MainActor.run {
+                let a = NSAlert(); a.messageText = "Couldn't take the screenshot"; a.informativeText = error.localizedDescription; a.runModal()
+            }
+        }
+    }
+}
+
+// MARK: - Padding
+
+enum Padder {
+    /// Pixels as RGBA, row 0 at the top.
+    private static func pixels(_ img: CGImage) -> [UInt8]? {
+        let w = img.width, h = img.height
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let c = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            c.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        return ok ? px : nil
+    }
+
+    /// The most common opaque colour across the given pixel rects (colours within a few levels count as one).
+    private static func dominant(_ img: CGImage, in rects: [CGRect]) -> CGColor? {
+        guard let px = pixels(img) else { return nil }
+        let w = img.width
+        let bounds = CGRect(x: 0, y: 0, width: img.width, height: img.height)
+        var buckets: [Int: (n: Int, r: Int, g: Int, b: Int)] = [:]
+        for rect in rects {
+            let r = rect.intersection(bounds).integral
+            guard !r.isEmpty else { continue }
+            for y in Int(r.minY)..<Int(r.maxY) {
+                for x in Int(r.minX)..<Int(r.maxX) {
+                    let i = (y * w + x) * 4
+                    guard px[i + 3] >= 250 else { continue }
+                    let (cr, cg, cb) = (Int(px[i]), Int(px[i + 1]), Int(px[i + 2]))
+                    let key = (cr >> 3) << 10 | (cg >> 3) << 5 | (cb >> 3)
+                    let e = buckets[key] ?? (0, 0, 0, 0)
+                    buckets[key] = (e.n + 1, e.r + cr, e.g + cg, e.b + cb)
+                }
+            }
+        }
+        guard let top = buckets.values.max(by: { $0.n < $1.n }) else { return nil }
+        let n = CGFloat(top.n) * 255
+        return CGColor(srgbRed: CGFloat(top.r) / n, green: CGFloat(top.g) / n, blue: CGFloat(top.b) / n, alpha: 1)
+    }
+
+    /// The background around an element: the band of `img` outside `inner`.
+    static func ringColor(_ img: CGImage, excluding inner: CGRect) -> CGColor? {
+        let W = CGFloat(img.width), H = CGFloat(img.height)
+        let rects = [CGRect(x: 0, y: 0, width: W, height: inner.minY),
+                     CGRect(x: 0, y: inner.maxY, width: W, height: H - inner.maxY),
+                     CGRect(x: 0, y: inner.minY, width: inner.minX, height: inner.height),
+                     CGRect(x: inner.maxX, y: inner.minY, width: W - inner.maxX, height: inner.height)]
+        return dominant(img, in: rects.filter { $0.width > 0 && $0.height > 0 })
+    }
+
+    /// The colour along the image's own edges (a few pixels in), for extending a page or window outward.
+    static func innerEdgeColor(_ img: CGImage) -> CGColor? {
+        let W = CGFloat(img.width), H = CGFloat(img.height), b: CGFloat = 4
+        return dominant(img, in: [CGRect(x: 0, y: 0, width: W, height: b), CGRect(x: 0, y: H - b, width: W, height: b),
+                                  CGRect(x: 0, y: b, width: b, height: H - 2 * b), CGRect(x: W - b, y: b, width: b, height: H - 2 * b)])
+    }
+
+    static func pad(_ img: CGImage, by p: Int, color: CGColor) -> CGImage {
+        let w = img.width + 2 * p, h = img.height + 2 * p
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return img }
+        ctx.setFillColor(color)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(img, in: CGRect(x: p, y: p, width: img.width, height: img.height))
+        return ctx.makeImage() ?? img
+    }
+}
+
+// MARK: - Styling
+
+enum Styler {
+    static func style(_ img: CGImage, scale s: CGFloat) -> CGImage {
+        let w = CGFloat(img.width), h = CGFloat(img.height)
+        let pad = (Style.padding * s).rounded()
+        // An element or window that is already rounded more than the default keeps its own
+        // corner, so the clip and border follow its edge instead of leaving a sliver of background.
+        // The clip runs slightly wider than the detected curve: macOS windows use continuous
+        // corners that meet the straight edges later than a circle does.
+        let radii = cornerRadii(img).map { max(Style.cornerRadius * s, $0 > 0 ? ($0 * 1.12 + 2 * s).rounded() : 0) }
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(data: nil, width: Int(w + 2 * pad), height: Int(h + 2 * pad), bitsPerComponent: 8, bytesPerRow: 0,
+                            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.interpolationQuality = .high
+        let rect = CGRect(x: pad, y: pad, width: w, height: h)
+        let path = roundedPath(rect, radii)
+
+        for (dy, blur, alpha) in Style.shadows {
+            ctx.saveGState()
+            ctx.setShadow(offset: CGSize(width: 0, height: -dy * s), blur: blur * s, color: CGColor(gray: 0, alpha: alpha))
+            ctx.addPath(path); ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fillPath()
+            ctx.restoreGState()
+        }
+
+        ctx.saveGState()
+        ctx.addPath(path); ctx.clip()
+        ctx.draw(img, in: rect)
+        ctx.restoreGState()
+
+        let bw = Style.borderWidth * s
+        let inner = rect.insetBy(dx: bw / 2, dy: bw / 2)
+        ctx.addPath(roundedPath(inner, radii.map { max($0 - bw / 2, 0) }))
+        ctx.setStrokeColor(CGColor(gray: 0, alpha: Style.borderAlpha))
+        ctx.setLineWidth(bw)
+        ctx.strokePath()
+        return ctx.makeImage()!
+    }
+
+    /// A rectangle with its own radius per corner, given as [top-left, top-right, bottom-right, bottom-left]
+    /// in image terms (the context's y axis points up).
+    static func roundedPath(_ r: CGRect, _ radii: [CGFloat]) -> CGPath {
+        let lim = min(r.width, r.height) / 2
+        let (tl, tr, br, bl) = (min(radii[0], lim), min(radii[1], lim), min(radii[2], lim), min(radii[3], lim))
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: r.minX + tl, y: r.maxY))
+        p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.maxY), tangent2End: CGPoint(x: r.maxX, y: r.minY), radius: tr)
+        p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.minY), tangent2End: CGPoint(x: r.minX, y: r.minY), radius: br)
+        p.addArc(tangent1End: CGPoint(x: r.minX, y: r.minY), tangent2End: CGPoint(x: r.minX, y: r.maxY), radius: bl)
+        p.addArc(tangent1End: CGPoint(x: r.minX, y: r.maxY), tangent2End: CGPoint(x: r.maxX, y: r.maxY), radius: tl)
+        p.closeSubpath()
+        return p
+    }
+
+    typealias RGBA = (Int, Int, Int, Int)
+
+    /// Estimates how rounded each corner of the captured thing already is, in pixels
+    /// ([top-left, top-right, bottom-right, bottom-left]; 0 where it isn't visibly rounded).
+    /// Works for transparent window corners and for a card's corner showing the page behind it.
+    static func cornerRadii(_ img: CGImage) -> [CGFloat] {
+        let w = img.width, h = img.height
+        let n = min(w / 2, h / 2, 240)
+        guard n > 8 else { return [0, 0, 0, 0] }
+        // Crop each corner, then flip coordinates so (0, 0) is always the outermost pixel.
+        let corners = [(0, 0, false, false), (w - n, 0, true, false), (w - n, h - n, true, true), (0, h - n, false, true)]
+        return corners.map { ox, oy, fx, fy in
+            guard let crop = img.cropping(to: CGRect(x: ox, y: oy, width: n, height: n)) else { return 0 }
+            var px = [UInt8](repeating: 0, count: n * n * 4)
+            let ok = px.withUnsafeMutableBytes { buf -> Bool in
+                guard let c = CGContext(data: buf.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                c.draw(crop, in: CGRect(x: 0, y: 0, width: n, height: n))   // memory row 0 = top row
+                return true
+            }
+            guard ok else { return 0 }
+            let at: (Int, Int) -> RGBA = { x, y in
+                let i = ((fy ? n - 1 - y : y) * n + (fx ? n - 1 - x : x)) * 4
+                return (Int(px[i]), Int(px[i + 1]), Int(px[i + 2]), Int(px[i + 3]))
+            }
+            return detectRadius(at, n)
+        }
+    }
+
+    private static func detectRadius(_ at: (Int, Int) -> RGBA, _ n: Int) -> CGFloat {
+        let c0 = at(0, 0)
+        func differs(_ a: RGBA) -> Bool { abs(a.0 - c0.0) + abs(a.1 - c0.1) + abs(a.2 - c0.2) + abs(a.3 - c0.3) > 30 }
+        // Walking in along the diagonal, a circular corner of radius r is reached at r·(1 − 1/√2).
+        guard let d = (0..<n).first(where: { differs(at($0, $0)) }), d >= 2 else { return 0 }
+        let r = Int((Double(d) / (1 - 1 / 2.0.squareRoot())).rounded())
+        guard r + 2 < n else { return 0 }
+        // Only trust it if it looks like a corner: the top and left edges are still background
+        // close to the corner and have become the element's edge past r.
+        guard differs(at(r + 2, 0)), differs(at(0, r + 2)), !differs(at(r / 3, 0)), !differs(at(0, r / 3)) else { return 0 }
+        return CGFloat(r)
+    }
+}
+
+// MARK: - Saving
+
+enum Saver {
+    static var directory: URL {
+        let fm = FileManager.default
+        let useDownloads = UserDefaults.standard.string(forKey: "saveLocation") == "downloads"
+        return fm.urls(for: useDownloads ? .downloadsDirectory : .desktopDirectory, in: .userDomainMask)[0]
+    }
+
+    static func save(_ img: CGImage, scale: CGFloat) throws -> URL {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let base = "Screenshot \(f.string(from: Date()))"
+        var url = directory.appendingPathComponent("\(base).png")
+        var i = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = directory.appendingPathComponent("\(base) \(i).png"); i += 1
+        }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+            throw NSError(domain: "Clipframe", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
+        }
+        // DPI metadata so a 2x capture opens at its on-screen size in Preview, Figma, Keynote, etc.
+        let props = [kCGImagePropertyDPIWidth: 72 * scale, kCGImagePropertyDPIHeight: 72 * scale] as CFDictionary
+        CGImageDestinationAddImage(dest, img, props)
+        guard CGImageDestinationFinalize(dest) else {
+            throw NSError(domain: "Clipframe", code: 2, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
+        }
+        try (data as Data).write(to: url)
+        if UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setData(data as Data, forType: .png)
+        }
+        return url
+    }
+}
+
+enum Feedback {
+    static var lastURL: URL?
+    static func captured(_ url: URL) {
+        lastURL = url
+        let sound = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif"
+        (NSSound(contentsOfFile: sound, byReference: true) ?? NSSound(named: "Pop"))?.play()
+    }
+}
+
+// MARK: - Permissions
+
+enum Permissions {
+    static func ensure() -> Bool {
+        let ax = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+        let screen = CGPreflightScreenCaptureAccess()
+        if !screen { CGRequestScreenCaptureAccess() }
+        if ax && screen { return true }
+        var missing: [String] = []
+        if !ax { missing.append("Accessibility (to find elements under the cursor and read Space/Esc)") }
+        if !screen { missing.append("Screen & System Audio Recording (to capture pixels)") }
+        let a = NSAlert()
+        a.messageText = "Clipframe needs permission"
+        a.informativeText = "Turn on Clipframe in System Settings → Privacy & Security for:\n\n• " + missing.joined(separator: "\n• ")
+            + "\n\nScreen Recording only takes effect after you quit and reopen Clipframe."
+        a.addButton(withTitle: "Open System Settings")
+        a.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn {
+            let pane = !ax ? "Privacy_Accessibility" : "Privacy_ScreenCapture"
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+        }
+        return false
+    }
+}
+
+// MARK: - Hotkey (⌘⇧2)
+
+var hotKeyRef: EventHotKeyRef?
+func registerHotKey() {
+    var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+    InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+        DispatchQueue.main.async { Capturer.shared.toggle() }
+        return noErr
+    }, 1, &spec, nil, nil)
+    let id = EventHotKeyID(signature: OSType(0x434C_4652), id: 1)
+    RegisterEventHotKey(UInt32(kVK_ANSI_2), UInt32(cmdKey | shiftKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
+}
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private var item: NSStatusItem!
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Clipframe")
+        let menu = NSMenu()
+        menu.delegate = self
+        item.menu = menu
+        registerHotKey()
+        _ = Permissions.ensure()
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let cap = NSMenuItem(title: "Capture", action: #selector(capture), keyEquivalent: "2")
+        cap.keyEquivalentModifierMask = [.command, .shift]
+        menu.addItem(cap)
+        if Feedback.lastURL != nil { menu.addItem(withTitle: "Show Last Screenshot", action: #selector(showLast), keyEquivalent: "") }
+        menu.addItem(.separator())
+        let downloads = UserDefaults.standard.string(forKey: "saveLocation") == "downloads"
+        let desk = menu.addItem(withTitle: "Save to Desktop", action: #selector(saveDesktop), keyEquivalent: "")
+        desk.state = downloads ? .off : .on
+        let dl = menu.addItem(withTitle: "Save to Downloads", action: #selector(saveDownloads), keyEquivalent: "")
+        dl.state = downloads ? .on : .off
+        let copy = menu.addItem(withTitle: "Also Copy to Clipboard", action: #selector(toggleCopy), keyEquivalent: "")
+        copy.state = (UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true) ? .on : .off
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Clipframe", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
+    }
+
+    @objc func capture() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Capturer.shared.start() } }
+    @objc func showLast() { if let u = Feedback.lastURL { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
+    @objc func saveDesktop() { UserDefaults.standard.set("desktop", forKey: "saveLocation") }
+    @objc func saveDownloads() { UserDefaults.standard.set("downloads", forKey: "saveLocation") }
+    @objc func toggleCopy() {
+        let on = UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true
+        UserDefaults.standard.set(!on, forKey: "copyToClipboard")
+    }
+}
+
+// Two command-line modes for testing the image pipeline without taking a screenshot:
+//   Clipframe --style in.png out.png [scale]   applies the corner, border and shadow styling
+//   Clipframe --pad in.png out.png             treats the outer 32px as the surroundings and pads with their colour
+let args = CommandLine.arguments
+if args.count >= 4, args[1] == "--pad" {
+    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[2]) as CFURL, nil),
+          let big = CGImageSourceCreateImageAtIndex(src, 0, nil) else { print("can't read \(args[2])"); exit(1) }
+    let inner = CGRect(x: 32, y: 32, width: big.width - 64, height: big.height - 64)
+    let el = big.cropping(to: inner)!
+    let bg = Padder.ringColor(big, excluding: inner)!
+    let out = Styler.style(Padder.pad(el, by: 32, color: bg), scale: 2)
+    let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: args[3]) as CFURL, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, out, nil)
+    CGImageDestinationFinalize(dest)
+    print("wrote \(args[3]), background \(bg.components!.map { Int(($0 * 255).rounded()) })")
+    exit(0)
+}
+if args.count >= 4, args[1] == "--style" {
+    let s = args.count >= 5 ? CGFloat(Double(args[4]) ?? 2) : 2
+    guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[2]) as CFURL, nil),
+          let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { print("can't read \(args[2])"); exit(1) }
+    let out = Styler.style(img, scale: s)
+    let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: args[3]) as CFURL, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(dest, out, nil)
+    CGImageDestinationFinalize(dest)
+    print("wrote \(args[3]) \(out.width)×\(out.height), detected corner radii \(Styler.cornerRadii(img))")
+    exit(0)
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()
