@@ -8,8 +8,8 @@
 set -e
 cd "${0:A:h}"
 
-VERSION="1.0.4"
-BUILD_NUMBER="5"
+VERSION="1.0.5"
+BUILD_NUMBER="6"
 APP=build/Clipframe.app
 
 rm -rf build
