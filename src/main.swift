@@ -790,14 +790,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
     }
 
-    /// The app icon reduced to one colour: two viewfinder corners around a rounded square.
+    /// The app icon reduced to one colour: two corner marks that together outline a square frame,
+    /// with a small rounded square in the middle.
     /// As a template image, macOS colours it to match the menu bar, light or dark.
     static func menuBarIcon() -> NSImage {
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             let ctx = NSGraphicsContext.current!.cgContext
             ctx.setFillColor(NSColor.black.cgColor); ctx.setStrokeColor(NSColor.black.cgColor)
             let frame = CGRect(x: 1.5, y: 1.5, width: 15, height: 15)
-            let arm: CGFloat = 5.4
+            let arm: CGFloat = 10.5   // about two-thirds of each edge, so the marks read as a square, not a diagonal
             let corners = CGMutablePath()
             corners.move(to: CGPoint(x: frame.minX, y: frame.minY + arm))
             corners.addLine(to: CGPoint(x: frame.minX, y: frame.minY))
@@ -806,8 +807,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             corners.addLine(to: CGPoint(x: frame.maxX, y: frame.maxY))
             corners.addLine(to: CGPoint(x: frame.maxX - arm, y: frame.maxY))
             ctx.addPath(corners); ctx.setLineWidth(1.6); ctx.setLineCap(.round); ctx.setLineJoin(.round); ctx.strokePath()
-            let square = frame.insetBy(dx: 3.6, dy: 3.6)
-            ctx.addPath(CGPath(roundedRect: square, cornerWidth: square.width * 0.226, cornerHeight: square.width * 0.226, transform: nil))
+            let square = frame.insetBy(dx: 5.1, dy: 5.1)
+            ctx.addPath(CGPath(roundedRect: square, cornerWidth: square.width * 0.28, cornerHeight: square.width * 0.28, transform: nil))
             ctx.fillPath()
             return true
         }
