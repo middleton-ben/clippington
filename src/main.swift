@@ -191,44 +191,50 @@ final class OverlayView: NSView {
             }
 
             let extra = padding > 0 ? "  + \(Int(padding)) padding" : ""
-            let text = "\(label)\(extra)  \(Int(o.width)) × \(Int(o.height))"
+            // While drawing, letting go captures, so the label only needs the size.
+            let prompt = drawMode ? "" : "  ·  Click or ⌘ to capture"
+            let text = "\(label)\(extra)  \(Int(o.width)) × \(Int(o.height))\(prompt)"
             pill(text, at: NSPoint(x: o.minX, y: min(o.maxY + 6, bounds.maxY - 26)), bg: labelBackground)
         }
         let hint = drawMode
-            ? "Drag to capture an area · ⇧ adds padding · Esc to cancel"
+            ? "Drag to capture an area · ⇧ adds padding"
             : elementMode
-            ? "Click or ⌘ to capture element · ⇧ adds padding · Scroll or ↑↓ to widen/narrow · Release Space for page · Esc to cancel"
-            : "Click or ⌘ to capture page · ⇧ adds padding · Hold Space for elements · Esc to cancel"
-        let size = pillSize(hint)
-        pill(hint, at: NSPoint(x: bounds.midX - size.width / 2, y: 28), bg: NSColor.black.withAlphaComponent(0.75))
-        drawSwitcher(above: 28 + size.height + 8)
+            ? "Release Space for page · Scroll or ↑↓ to widen/narrow · ⇧ adds padding"
+            : "Hold Space for elements · ⇧ adds padding"
+        drawHintBar(hint)
     }
 
-    // The two capture modes as a segmented switch above the hint. Clicking a segment switches to it, as ⌥ does.
+    // Two pills on one row at the bottom: the capture modes as a segmented switch, then what the keys do.
+    // Clicking a segment switches to that mode, as ⌥ does.
     private let modeTitles = ["Auto-select", "Draw area"]
     private var segmentRects: [NSRect] = []
-    private func drawSwitcher(above y: CGFloat) {
-        let suffix = "⌥ to switch"
-        let suffixAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white.withAlphaComponent(0.6)]
+    private func drawHintBar(_ hint: String) {
+        let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white.withAlphaComponent(0.6)]
+        let suffix = NSAttributedString(string: "⌥ to switch", attributes: dim)
+        let hintText = NSAttributedString(string: hint, attributes: attrs)
         let widths = modeTitles.map { ($0 as NSString).size(withAttributes: attrs).width + 24 }
-        let suffixWidth = (suffix as NSString).size(withAttributes: suffixAttrs).width + 20
-        let height: CGFloat = 28
-        let box = NSRect(x: bounds.midX - (widths.reduce(0, +) + 4 + suffixWidth) / 2, y: y, width: widths.reduce(0, +) + 4 + suffixWidth, height: height)
+        let height: CGFloat = 28, gap: CGFloat = 8
+        let switchWidth = 2 + widths.reduce(0, +) + 10 + suffix.size().width + 12
+        let hintWidth = hintText.size().width + 24
+        let left = max(4, bounds.midX - (switchWidth + gap + hintWidth) / 2)
+        let switchBox = NSRect(x: left, y: 28, width: switchWidth, height: height)
+        let hintBox = NSRect(x: switchBox.maxX + gap, y: 28, width: hintWidth, height: height)
         NSColor.black.withAlphaComponent(0.75).setFill()
-        NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
+        NSBezierPath(roundedRect: switchBox, xRadius: 8, yRadius: 8).fill()
+        NSBezierPath(roundedRect: hintBox, xRadius: 8, yRadius: 8).fill()
         let active = NSColor(srgbRed: 0xC2 / 255, green: 0x41 / 255, blue: 0x0C / 255, alpha: 1)   // the label pill's deep ember
-        var x = box.minX + 2
+        var x = switchBox.minX + 2
         segmentRects = []
         for (i, title) in modeTitles.enumerated() {
-            let r = NSRect(x: x, y: box.minY + 2, width: widths[i], height: height - 4)
+            let r = NSRect(x: x, y: switchBox.minY + 2, width: widths[i], height: height - 4)
             segmentRects.append(r)
             if (i == 1) == drawMode { active.setFill(); NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill() }
             let t = (title as NSString).size(withAttributes: attrs)
             (title as NSString).draw(at: NSPoint(x: r.midX - t.width / 2, y: r.midY - t.height / 2), withAttributes: attrs)
             x += widths[i]
         }
-        let t = (suffix as NSString).size(withAttributes: suffixAttrs)
-        (suffix as NSString).draw(at: NSPoint(x: x + 10, y: box.midY - t.height / 2), withAttributes: suffixAttrs)
+        suffix.draw(at: NSPoint(x: x + 10, y: switchBox.midY - suffix.size().height / 2))
+        hintText.draw(at: NSPoint(x: hintBox.minX + 12, y: hintBox.midY - hintText.size().height / 2))
     }
 
     private var attrs: [NSAttributedString.Key: Any] {
