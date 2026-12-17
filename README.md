@@ -5,7 +5,7 @@
 <h1 align="center">Clippington</h1>
 
 <p align="center">
-  Polished screenshots of a whole page or a single part of it, for any app on your Mac.<br>
+  Polished screenshots of a whole page or a single element, for any app on your Mac.<br>
   Every capture comes out with rounded corners, a fine border and a soft shadow, ready to drop into a doc or a slide.
 </p>
 
