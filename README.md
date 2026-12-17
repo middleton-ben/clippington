@@ -7,7 +7,9 @@
 <p align="center">
   Your screenshots, properly dressed.<br>
   Clippington creates polished screenshots of a whole page, a single element, or a custom region, for any app on your Mac. <br>
+  <br>
   Use CMD + Shift + 2 to capture and automatically style a screenshot with round corners, a border, and a drop shadow. <br>
+  When hovering over an element on the page, use the arrow keys to select larger or smaller elements, and shift to add extra padding.
 </p>
 
 <p align="center">
