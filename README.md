@@ -5,8 +5,8 @@
 <h1 align="center">Clippington</h1>
 
 <p align="center">
-  Polished screenshots of a whole page or a single element, for any app on your Mac.<br>
-  Every capture comes out with rounded corners, a fine border and a soft shadow, ready to drop into a doc or a slide.
+  Your screenshots, properly dressed.<br>
+ Clippington lets you capture polished screenshots of a whole page or a single element, for any app on your Mac. Your screenshot comes out with rounded corners, a fine border and a soft shadow, ready to drop into a doc, slide, or message. <br>
 </p>
 
 <p align="center">
