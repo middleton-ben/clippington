@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/example.png" width="560" alt="A sample card captured with Clipframe, with rounded corners, a fine border and a soft shadow">
+  <img src="docs/demo.gif" width="720" alt="Clipframe on a web page: the whole page is outlined, holding Space outlines the section under the pointer, the arrow keys step down to a single paragraph, Shift adds padding, and a click saves the paragraph with rounded corners, a fine border and a soft shadow">
 </p>
 
 ## What it does
@@ -52,7 +52,7 @@ If Clipframe still says it is missing a permission, quit it from the menu bar an
 
 ## How to use it
 
-Clipframe lives in your menu bar, at the top right of your screen, as a small viewfinder icon. It has no window of its own.
+Clipframe lives in your menu bar, at the top right of your screen. Its icon is a small square between two corner marks, like the app icon. It has no window of its own.
 
 1. **Press ⌘ Command + ⇧ Shift + 2**, or click the menu bar icon and choose **Capture**. The screen dims.
 2. **Move your pointer** over what you want. A blue outline shows what will be captured.

@@ -686,7 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Clipframe")
+        item.button?.image = Self.menuBarIcon()
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -711,6 +711,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Clipframe", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
+    }
+
+    /// The app icon reduced to one colour: two viewfinder corners around a rounded square.
+    /// As a template image, macOS colours it to match the menu bar, light or dark.
+    static func menuBarIcon() -> NSImage {
+        let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+            let ctx = NSGraphicsContext.current!.cgContext
+            ctx.setFillColor(NSColor.black.cgColor); ctx.setStrokeColor(NSColor.black.cgColor)
+            let frame = CGRect(x: 1.5, y: 1.5, width: 15, height: 15)
+            let arm: CGFloat = 5.4
+            let corners = CGMutablePath()
+            corners.move(to: CGPoint(x: frame.minX, y: frame.minY + arm))
+            corners.addLine(to: CGPoint(x: frame.minX, y: frame.minY))
+            corners.addLine(to: CGPoint(x: frame.minX + arm, y: frame.minY))
+            corners.move(to: CGPoint(x: frame.maxX, y: frame.maxY - arm))
+            corners.addLine(to: CGPoint(x: frame.maxX, y: frame.maxY))
+            corners.addLine(to: CGPoint(x: frame.maxX - arm, y: frame.maxY))
+            ctx.addPath(corners); ctx.setLineWidth(1.6); ctx.setLineCap(.round); ctx.setLineJoin(.round); ctx.strokePath()
+            let square = frame.insetBy(dx: 3.6, dy: 3.6)
+            ctx.addPath(CGPath(roundedRect: square, cornerWidth: square.width * 0.226, cornerHeight: square.width * 0.226, transform: nil))
+            ctx.fillPath()
+            return true
+        }
+        img.isTemplate = true
+        img.accessibilityDescription = "Clipframe"
+        return img
     }
 
     @objc func capture() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Capturer.shared.start() } }
