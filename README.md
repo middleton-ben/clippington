@@ -6,7 +6,8 @@
 
 <p align="center">
   Your screenshots, properly dressed.<br>
- Clippington lets you capture polished screenshots of a whole page or a single element, for any app on your Mac. Your screenshot comes out with rounded corners, a fine border and a soft shadow, ready to drop into a doc, slide, or message. <br>
+  Clippington lets you capture polished screenshots of a whole page or a single element, or a custom region, for any app on your Mac. <br>
+  Use CMD + Shift + 2 to capture a screenshot with rounded corners, a border and a soft shadow to quickly drop into your docs, slides, or messages. <br>
 </p>
 
 <p align="center">
