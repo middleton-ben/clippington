@@ -175,7 +175,9 @@ final class OverlayView: NSView {
         NSColor.black.withAlphaComponent(0.22).setFill(); dim.fill()
 
         if let h = highlight, let o = outer {
-            let accent = NSColor.systemBlue
+            let accent = NSColor(srgbRed: 0xF2 / 255, green: 0x54 / 255, blue: 0x1B / 255, alpha: 1)       // ember
+            // White text on ember is hard to read at label size, so the label sits on the deeper ember.
+            let labelBackground = NSColor(srgbRed: 0xC2 / 255, green: 0x41 / 255, blue: 0x0C / 255, alpha: 1)
             accent.withAlphaComponent(0.08).setFill(); o.fill()
             let border = NSBezierPath(rect: o.insetBy(dx: 1, dy: 1)); border.lineWidth = 2
             accent.setStroke(); border.stroke()
@@ -188,7 +190,7 @@ final class OverlayView: NSView {
 
             let extra = padding > 0 ? "  + \(Int(padding)) padding" : ""
             let text = "\(label)\(extra)  \(Int(o.width)) × \(Int(o.height))"
-            pill(text, at: NSPoint(x: o.minX, y: min(o.maxY + 6, bounds.maxY - 26)), bg: accent)
+            pill(text, at: NSPoint(x: o.minX, y: min(o.maxY + 6, bounds.maxY - 26)), bg: labelBackground)
         }
         let hint = elementMode
             ? "Click or ⌘ to capture element · ⇧ adds padding · Scroll or ↑↓ to widen/narrow · Release Space for page · Esc to cancel"
