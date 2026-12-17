@@ -1,6 +1,7 @@
 // Clippington: a menu bar screenshot tool.
 // Hover highlights the page (a browser's web content) or the window under the cursor.
 // Hold Space to highlight individual UI elements; scroll or use ↑/↓ to widen or narrow.
+// Press Option to switch to drawing your own area, and again to switch back.
 // Hold Shift to add 16pt of padding in the surrounding background colour.
 // Click to capture. Every capture gets a rounded corner, a hairline border and a soft shadow,
 // and is saved to the Desktop (or Downloads) and copied to the clipboard.
@@ -159,6 +160,7 @@ final class OverlayView: NSView {
     var highlight: NSRect?
     var label = ""
     var elementMode = false
+    var drawMode = false
     var padding: CGFloat = 0
     weak var controller: Capturer?
     private var scrollAccum: CGFloat = 0
@@ -192,9 +194,11 @@ final class OverlayView: NSView {
             let text = "\(label)\(extra)  \(Int(o.width)) × \(Int(o.height))"
             pill(text, at: NSPoint(x: o.minX, y: min(o.maxY + 6, bounds.maxY - 26)), bg: labelBackground)
         }
-        let hint = elementMode
+        let hint = drawMode
+            ? "Drag to capture an area · ⇧ adds padding · ⌥ to auto-select · Esc to cancel"
+            : elementMode
             ? "Click or ⌘ to capture element · ⇧ adds padding · Scroll or ↑↓ to widen/narrow · Release Space for page · Esc to cancel"
-            : "Click or ⌘ to capture page · ⇧ adds padding · Hold Space for elements · Esc to cancel"
+            : "Click or ⌘ to capture page · ⇧ adds padding · Hold Space for elements · ⌥ to draw · Esc to cancel"
         let size = pillSize(hint)
         pill(hint, at: NSPoint(x: bounds.midX - size.width / 2, y: 28), bg: NSColor.black.withAlphaComponent(0.75))
     }
@@ -212,7 +216,12 @@ final class OverlayView: NSView {
         (s as NSString).draw(at: NSPoint(x: r.minX + 8, y: r.minY + 4), withAttributes: attrs)
     }
 
-    override func mouseDown(with event: NSEvent) { controller?.captureCurrent() }
+    override func mouseDown(with event: NSEvent) {
+        guard let c = controller else { return }
+        c.isDrawing ? c.beginDraw() : c.captureCurrent()
+    }
+    override func mouseDragged(with event: NSEvent) { controller?.updateDraw() }
+    override func mouseUp(with event: NSEvent) { controller?.endDraw() }
     override func rightMouseDown(with event: NSEvent) { controller?.cancel() }
     override func scrollWheel(with event: NSEvent) {
         guard elementMode else { return }
@@ -239,6 +248,7 @@ private let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
         // Holding either Shift adds padding, and pressing either ⌘ captures. The event still passes through.
         if code == kVK_Shift || code == kVK_RightShift { c.setPadded(event.flags.contains(.maskShift)) }
         if code == kVK_Command || code == kVK_RightCommand { c.setCommand(event.flags.contains(.maskCommand)) }
+        if code == kVK_Option || code == kVK_RightOption { c.setOption(event.flags.contains(.maskAlternate)) }
         return Unmanaged.passUnretained(event)
     }
     let down = type == .keyDown
@@ -265,6 +275,11 @@ final class Capturer {
     private var elementMode = false
     private var padded = false
     private var commandDown = false
+    private var optionDown = false
+    /// Draw mode: the user drags out their own area instead of picking the page or an element.
+    private(set) var isDrawing = false
+    private var drawStart: CGPoint?
+    private var drawnRect: CGRect?
     private var current: Target?
     private var lastPoint = CGPoint(x: -1, y: -1)
 
@@ -277,6 +292,9 @@ final class Capturer {
         padded = NSEvent.modifierFlags.contains(.shift)
         // ⌘ is usually still held from ⌘⇧2 when the overlay opens. Only a fresh press captures.
         commandDown = NSEvent.modifierFlags.contains(.command)
+        optionDown = NSEvent.modifierFlags.contains(.option)
+        isDrawing = false
+        drawStart = nil; drawnRect = nil
         resolver.resetDepth()
         for screen in NSScreen.screens {
             let p = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -330,11 +348,16 @@ final class Capturer {
     }
 
     private func refresh() {
-        current = elementMode ? resolver.elementTarget(at: lastPoint) : resolver.pageTarget(at: lastPoint)
+        if isDrawing {
+            current = drawnRect.map { Target(kind: .region, rect: $0, windowID: 0, label: "Area", isElement: true) }
+        } else {
+            current = elementMode ? resolver.elementTarget(at: lastPoint) : resolver.pageTarget(at: lastPoint)
+        }
         let global = current.map { cgToNS($0.rect) }
         for p in panels {
             guard let v = p.contentView as? OverlayView else { continue }
             v.elementMode = elementMode
+            v.drawMode = isDrawing
             v.padding = padded ? Style.shiftPadding : 0
             v.label = current?.label ?? ""
             v.highlight = global.map { NSRect(x: $0.minX - p.frame.minX, y: $0.minY - p.frame.minY, width: $0.width, height: $0.height) }
@@ -343,7 +366,7 @@ final class Capturer {
     }
 
     func setElementMode(_ on: Bool) {
-        guard on != elementMode else { return }
+        guard on != elementMode, !isDrawing else { return }
         elementMode = on
         resolver.resetDepth()
         refresh()
@@ -362,6 +385,46 @@ final class Capturer {
         if pressed { captureCurrent() }
     }
 
+    /// Pressing ⌥ switches between picking things and drawing an area.
+    func setOption(_ down: Bool) {
+        let pressed = down && !optionDown
+        optionDown = down
+        guard pressed, drawStart == nil else { return }
+        isDrawing.toggle()
+        elementMode = false
+        drawnRect = nil
+        resolver.resetDepth()
+        refresh()
+    }
+
+    func beginDraw() {
+        drawStart = nsToCG(NSEvent.mouseLocation)
+        drawnRect = nil
+        refresh()
+    }
+
+    func updateDraw() {
+        guard let a = drawStart else { return }
+        let b = nsToCG(NSEvent.mouseLocation)
+        var r = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y)).integral
+        // An area stays on the display where the drag started, since each capture reads one display.
+        let start = NSPoint(x: a.x, y: primaryHeight() - a.y)
+        if let screen = NSScreen.screens.first(where: { NSMouseInRect(start, $0.frame, false) }) {
+            let f = screen.frame
+            r = r.intersection(CGRect(x: f.minX, y: primaryHeight() - f.maxY, width: f.width, height: f.height))
+        }
+        drawnRect = r
+        refresh()
+    }
+
+    /// Letting go captures the area. A click without a drag starts again rather than capturing a sliver.
+    func endDraw() {
+        guard drawStart != nil else { return }
+        updateDraw()
+        drawStart = nil
+        if let r = drawnRect, r.width >= 4, r.height >= 4 { captureCurrent() } else { drawnRect = nil; refresh() }
+    }
+
     func widen(_ step: Int) {
         guard elementMode else { return }
         resolver.widen(step)
@@ -371,6 +434,8 @@ final class Capturer {
     func captureCurrent() {
         guard isActive else { return }
         refresh()
+        // In draw mode, ⌘ or Return before anything is drawn does nothing, rather than closing the overlay.
+        if isDrawing && current == nil { return }
         guard let t = current else { cancel(); return }
         let pad = padded
         cancel()
@@ -651,7 +716,228 @@ enum Feedback {
         lastURL = url
         let sound = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/system/Screen Capture.aif"
         (NSSound(contentsOfFile: sound, byReference: true) ?? NSSound(named: "Pop"))?.play()
+        if UserDefaults.standard.object(forKey: "showThumbnail") as? Bool ?? true { Thumbnail.show(url) }
     }
+}
+
+// MARK: - Thumbnail
+
+/// A preview of the last screenshot in the bottom-right corner, like the one macOS shows. It slides
+/// away after a few seconds unless the pointer is over it. Click it to open the file, drag it
+/// into another app to drop the file there, or right-click it for Copy, Markup, Share and Delete.
+final class Thumbnail: NSView, NSDraggingSource {
+    private static var panel: NSPanel?
+    private static var hideTimer: Timer?
+    private static let margin: CGFloat = 16
+    private static let visibleFor: TimeInterval = 6
+
+    private let url: URL
+    private let image: NSImage
+    private var hovering = false
+    private var downAt: NSPoint?
+
+    init(url: URL, image: NSImage, frame: NSRect) {
+        self.url = url; self.image = image
+        super.init(frame: frame)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    static func show(_ url: URL) {
+        guard let image = NSImage(contentsOf: url), image.size.width > 0, image.size.height > 0 else { return }
+        dismiss(animated: false)
+        // The saved image already carries its own rounded corners and shadow, so it is shown as it is.
+        let fit = min(240 / image.size.width, 180 / image.size.height, 1)
+        let size = NSSize(width: (image.size.width * fit).rounded(), height: (image.size.height * fit).rounded())
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main ?? NSScreen.screens[0]
+        let area = screen.visibleFrame
+        let target = NSRect(x: area.maxX - margin - size.width, y: area.minY + margin, width: size.width, height: size.height)
+
+        let p = NSPanel(contentRect: target, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.level = .floating
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = false
+        p.hidesOnDeactivate = false
+        p.isReleasedWhenClosed = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        p.contentView = Thumbnail(url: url, image: image, frame: NSRect(origin: .zero, size: size))
+        p.alphaValue = 0
+        p.setFrame(target.offsetBy(dx: size.width / 3, dy: 0), display: false)
+        p.orderFrontRegardless()
+        panel = p
+        NSAnimationContext.runAnimationGroup { c in
+            c.duration = 0.25
+            c.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            p.animator().setFrame(target, display: true)
+            p.animator().alphaValue = 1
+        }
+        scheduleHide()
+    }
+
+    private static func scheduleHide() {
+        hideTimer?.invalidate()
+        hideTimer = Timer.scheduledTimer(withTimeInterval: visibleFor, repeats: false) { _ in dismiss(animated: true) }
+    }
+
+    static func dismiss(animated: Bool) {
+        hideTimer?.invalidate(); hideTimer = nil
+        guard let p = panel else { return }
+        panel = nil
+        guard animated else { p.orderOut(nil); return }
+        NSAnimationContext.runAnimationGroup({ c in
+            c.duration = 0.2
+            c.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            p.animator().setFrame(p.frame.offsetBy(dx: p.frame.width / 3, dy: 0), display: true)
+            p.animator().alphaValue = 0
+        }, completionHandler: { p.orderOut(nil) })
+    }
+
+    override func draw(_ dirty: NSRect) {
+        image.draw(in: bounds)
+        guard hovering else { return }
+        // A close button in the top-left corner while the pointer is over the thumbnail.
+        let r = closeRect
+        NSColor.black.withAlphaComponent(0.6).setFill(); NSBezierPath(ovalIn: r).fill()
+        let x = NSBezierPath(); x.lineWidth = 1.5; x.lineCapStyle = .round
+        let c = NSPoint(x: r.midX, y: r.midY), d: CGFloat = 3.5
+        x.move(to: NSPoint(x: c.x - d, y: c.y - d)); x.line(to: NSPoint(x: c.x + d, y: c.y + d))
+        x.move(to: NSPoint(x: c.x - d, y: c.y + d)); x.line(to: NSPoint(x: c.x + d, y: c.y - d))
+        NSColor.white.setStroke(); x.stroke()
+    }
+    private var closeRect: NSRect { NSRect(x: 6, y: bounds.maxY - 26, width: 20, height: 20) }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true; needsDisplay = true
+        Self.hideTimer?.invalidate()
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovering = false; needsDisplay = true
+        if Self.panel?.contentView === self { Self.scheduleHide() }
+    }
+    override func mouseDown(with event: NSEvent) { downAt = convert(event.locationInWindow, from: nil) }
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = downAt else { return }
+        let now = convert(event.locationInWindow, from: nil)
+        guard hypot(now.x - start.x, now.y - start.y) > 4 else { return }
+        downAt = nil
+        let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+        item.setDraggingFrame(bounds, contents: image)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard let start = downAt else { return }
+        downAt = nil
+        if closeRect.contains(start) { Self.dismiss(animated: true); return }
+        NSWorkspace.shared.open(url)
+        Self.dismiss(animated: true)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        Self.hideTimer?.invalidate()
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector) { menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self }
+        add("Copy", #selector(copyImage))
+        add("Markup", #selector(markup))
+        let share = NSMenuItem(title: "Share", action: nil, keyEquivalent: "")
+        let services = NSMenu()
+        for service in NSSharingService.sharingServices(forItems: [url]) {
+            let item = services.addItem(withTitle: service.title, action: #selector(shareWith(_:)), keyEquivalent: "")
+            item.image = service.image; item.representedObject = service; item.target = self
+        }
+        share.submenu = services
+        menu.addItem(share)
+        add("Show in Finder", #selector(showInFinder))
+        menu.addItem(.separator())
+        add("Move to Trash", #selector(trash))
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        // The menu runs its own loop, so by now it is closed. Start the countdown again if nothing closed the thumbnail.
+        if Self.panel?.contentView === self, !hovering { Self.scheduleHide() }
+    }
+
+    @objc private func copyImage() {
+        let item = NSPasteboardItem()
+        if let data = try? Data(contentsOf: url) { item.setData(data, forType: .png) }
+        item.setString(url.absoluteString, forType: .fileURL)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([item])
+        Self.dismiss(animated: true)
+    }
+    @objc private func markup() {
+        Self.dismiss(animated: true)
+        if !ShareHelper.perform("com.apple.MarkupUI.Markup", url: url) {
+            // Without the system Markup panel, Preview has the same tools under Tools → Annotate.
+            NSWorkspace.shared.open([url], withApplicationAt: URL(fileURLWithPath: "/System/Applications/Preview.app"), configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+    @objc private func shareWith(_ sender: NSMenuItem) {
+        guard let service = sender.representedObject as? NSSharingService else { return }
+        Self.dismiss(animated: true)
+        ShareHelper.perform(service, url: url)
+    }
+    @objc private func showInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        Self.dismiss(animated: true)
+    }
+    @objc private func trash() {
+        NSWorkspace.shared.recycle([url]) { _, _ in }
+        if Feedback.lastURL == url { Feedback.lastURL = nil }
+        Self.dismiss(animated: true)
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .outsideApplication ? [.copy] : []
+    }
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        if operation != [] { Self.dismiss(animated: true) }
+    }
+}
+
+/// Runs a share service on a screenshot, and saves the result back to the file when the service
+/// returns an edited copy, as Markup does when you click Done.
+final class ShareHelper: NSObject, NSSharingServiceDelegate {
+    // The thumbnail is gone by the time a service finishes, so the helper keeps itself alive here.
+    private static var active: ShareHelper?
+    private let url: URL
+    private init(url: URL) { self.url = url }
+
+    @discardableResult
+    static func perform(_ name: String, url: URL) -> Bool {
+        guard let service = NSSharingService(named: NSSharingService.Name(name)), service.canPerform(withItems: [url]) else { return false }
+        perform(service, url: url)
+        return true
+    }
+
+    static func perform(_ service: NSSharingService, url: URL) {
+        let helper = ShareHelper(url: url)
+        active = helper
+        service.delegate = helper
+        // A menu bar app is never frontmost on its own, and the service's window would open behind others.
+        NSApp.activate(ignoringOtherApps: true)
+        service.perform(withItems: [url])
+    }
+
+    func sharingService(_ service: NSSharingService, didShareItems items: [Any]) {
+        defer { Self.active = nil }
+        for item in items {
+            if let edited = item as? URL, edited.standardizedFileURL != url.standardizedFileURL {
+                try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.copyItem(at: edited, to: url)
+            } else if let image = item as? NSImage, let tiff = image.tiffRepresentation,
+                      let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+                try? png.write(to: url)
+            } else if let provider = item as? NSItemProvider, provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                let target = url
+                provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { tmp, _ in
+                    guard let tmp else { return }
+                    try? FileManager.default.removeItem(at: target)
+                    try? FileManager.default.copyItem(at: tmp, to: target)
+                }
+            }
+        }
+    }
+    func sharingService(_ service: NSSharingService, didFailToShareItems items: [Any], error: Error) { Self.active = nil }
 }
 
 // MARK: - Permissions
@@ -695,53 +981,30 @@ func registerHotKey() {
 
 // MARK: - Menu bar icon
 
-/// The menu bar icon: a bow tie whose knot has viewfinder corners cut out of it, drawn at 18 × 18
-/// points. It is a template image, so macOS colours it for light and dark menu bars and for the
-/// highlight while the menu is open.
+/// The menu bar icon: a viewfinder frame around a rounded square. Drawn at 18 × 18 points as a
+/// template image, so macOS colours it for light and dark menu bars and for the highlight while
+/// the menu is open.
 func menuBarImage() -> NSImage {
     let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
         guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-        let cx: CGFloat = 9, cy: CGFloat = 9
-        func wing(_ dir: CGFloat) -> CGPath {
-            // The wing starts just outside the clear ring around the knot, so the ring never cuts it.
-            let inner = cx + dir * 4.2, outer = cx + dir * 8.4
-            let p = CGMutablePath()
-            p.move(to: CGPoint(x: inner, y: cy - 1.9))
-            p.addLine(to: CGPoint(x: outer, y: cy - 5.3))
-            p.addQuadCurve(to: CGPoint(x: outer, y: cy + 5.3), control: CGPoint(x: outer - dir * 1.4, y: cy))
-            p.addLine(to: CGPoint(x: inner, y: cy + 1.9))
-            p.closeSubpath()
-            return p
-        }
-        func rounded(_ r: CGRect, _ radius: CGFloat) -> CGPath {
-            CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
-        }
-        func corner(_ sel: CGRect, topLeft: Bool, arm: CGFloat) -> CGPath {
-            let (x, y, d): (CGFloat, CGFloat, CGFloat) = topLeft ? (sel.minX, sel.minY, 1) : (sel.maxX, sel.maxY, -1)
-            let p = CGMutablePath()
-            p.move(to: CGPoint(x: x, y: y + d * arm))
-            p.addLine(to: CGPoint(x: x, y: y))
-            p.addLine(to: CGPoint(x: x + d * arm, y: y))
-            return p.copy(strokingWithWidth: 1.0, lineCap: .round, lineJoin: .round, miterLimit: 10)
-        }
-        ctx.setFillColor(NSColor.black.cgColor)
-        for dir in [CGFloat(-1), 1] {
-            // A thin stroke rounds the wing's points, as on the app icon. The stroke and the body are
-            // filled one at a time: filled as one path, their opposite windings cancel and leave a hole.
-            let w = wing(dir)
-            ctx.addPath(w.copy(strokingWithWidth: 1.0, lineCap: .round, lineJoin: .round, miterLimit: 10)); ctx.fillPath()
-            ctx.addPath(w); ctx.fillPath()
-        }
-        let knot = CGRect(x: 6, y: 6, width: 6, height: 6)
-        // A clear ring around the knot keeps it apart from the wings.
-        ctx.setBlendMode(.clear)
-        ctx.addPath(rounded(knot.insetBy(dx: -0.9, dy: -0.9), 2.5)); ctx.fillPath()
-        ctx.setBlendMode(.normal)
-        ctx.addPath(rounded(knot, 1.7)); ctx.fillPath()
-        // The viewfinder corners are cut out of the knot.
-        ctx.setBlendMode(.clear)
-        let sel = knot.insetBy(dx: 1.5, dy: 1.5)
-        ctx.addPath(corner(sel, topLeft: true, arm: 1.5)); ctx.addPath(corner(sel, topLeft: false, arm: 1.5)); ctx.fillPath()
+        let frame = CGRect(x: 1.5, y: 1.5, width: 15, height: 15)
+        let arm: CGFloat = 4.2
+        let corners = CGMutablePath()
+        corners.move(to: CGPoint(x: frame.minX, y: frame.minY + arm))
+        corners.addLine(to: CGPoint(x: frame.minX, y: frame.minY))
+        corners.addLine(to: CGPoint(x: frame.minX + arm, y: frame.minY))
+        corners.move(to: CGPoint(x: frame.maxX, y: frame.maxY - arm))
+        corners.addLine(to: CGPoint(x: frame.maxX, y: frame.maxY))
+        corners.addLine(to: CGPoint(x: frame.maxX - arm, y: frame.maxY))
+        ctx.setStrokeColor(NSColor.black.cgColor)
+        ctx.addPath(corners); ctx.setLineWidth(1.6); ctx.setLineCap(.round); ctx.setLineJoin(.round); ctx.strokePath()
+
+        // The square fades from solid at the top left, which reads as glass once macOS tints it.
+        let square = frame.insetBy(dx: 3.2, dy: 3.2)
+        ctx.addPath(CGPath(roundedRect: square, cornerWidth: square.width * 0.226, cornerHeight: square.width * 0.226, transform: nil))
+        ctx.clip()
+        let fade = CGGradient(colorsSpace: nil, colors: [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0.35)] as CFArray, locations: [0, 1])!
+        ctx.drawLinearGradient(fade, start: CGPoint(x: square.minX, y: square.minY), end: CGPoint(x: square.maxX, y: square.maxY), options: [])
         return true
     }
     image.isTemplate = true
@@ -834,6 +1097,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dl.state = downloads ? .on : .off
         let copy = menu.addItem(withTitle: "Also Copy to Clipboard", action: #selector(toggleCopy), keyEquivalent: "")
         copy.state = (UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true) ? .on : .off
+        let thumb = menu.addItem(withTitle: "Show Thumbnail", action: #selector(toggleThumbnail), keyEquivalent: "")
+        thumb.state = (UserDefaults.standard.object(forKey: "showThumbnail") as? Bool ?? true) ? .on : .off
         menu.addItem(.separator())
         let login = menu.addItem(withTitle: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         switch SMAppService.mainApp.status {
@@ -883,6 +1148,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc func saveDesktop() { UserDefaults.standard.set("desktop", forKey: "saveLocation") }
     @objc func saveDownloads() { UserDefaults.standard.set("downloads", forKey: "saveLocation") }
+    @objc func toggleThumbnail() {
+        let on = UserDefaults.standard.object(forKey: "showThumbnail") as? Bool ?? true
+        UserDefaults.standard.set(!on, forKey: "showThumbnail")
+    }
     @objc func toggleCopy() {
         let on = UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true
         UserDefaults.standard.set(!on, forKey: "copyToClipboard")
@@ -893,6 +1162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 //   Clippington --style in.png out.png [scale]   applies the corner, border and shadow styling
 //   Clippington --pad in.png out.png             treats the outer 32px as the surroundings and pads with their colour
 //   Clippington --check-update                   asks GitHub for the newest release, as the daily check does
+//   Clippington --thumbnail in.png               shows the corner thumbnail for that file, then quits
 let args = CommandLine.arguments
 if args.count >= 2, args[1] == "--check-update" {
     // Test: asks GitHub as the app does, and reports what it found.
@@ -901,6 +1171,12 @@ if args.count >= 2, args[1] == "--check-update" {
         exit(ok ? 0 : 1)
     }
     RunLoop.main.run()
+}
+if args.count >= 3, args[1] == "--thumbnail" {
+    NSApplication.shared.setActivationPolicy(.accessory)
+    Thumbnail.show(URL(fileURLWithPath: args[2]))
+    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { exit(0) }
+    NSApplication.shared.run()
 }
 if args.count >= 4, args[1] == "--pad" {
     guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[2]) as CFURL, nil),

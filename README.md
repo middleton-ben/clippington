@@ -25,9 +25,11 @@ The Mac's own screenshot tool can capture a whole window. Clippington goes furth
 
 - **Capture a whole page.** Point at a web page or an app window and click. In a browser, you get the page without the tabs and toolbar around it.
 - **Capture one part of a page.** Hold Space and Clippington outlines the button, card, table or panel under your pointer. Click to capture just that.
+- **Draw your own area.** Press Option to switch to drawing, then drag a box around anything, like ⌘⇧4. Press Option again to go back to outlining.
 - **Styled automatically.** Each screenshot gets a 12px rounded corner, a faint 1px border and a subtle drop shadow. If the thing you capture already has rounder corners, Clippington follows them.
 - **Add breathing room.** Hold Shift to add 16px of space around the capture, filled with the colour behind it, so it looks like it was cut out cleanly.
 - **Saved and copied.** Screenshots save to your Desktop (or Downloads) and are copied to your clipboard, ready to paste.
+- **A thumbnail to grab.** Each new screenshot appears in the bottom-right corner for a few seconds. Click it to open the file, or drag it straight into Slack, Figma or an email. Right-click it to copy it, draw on it with Markup, share it, show it in Finder or move it to the Trash.
 
 ## Install it
 
@@ -66,6 +68,7 @@ Clippington lives in your menu bar, at the top right of your screen, as a small 
 | Click, or press **⌘ Command** | Take the screenshot |
 | Hold **Space** | Outline the single part under your pointer, such as a button, card or panel |
 | Hold Space and scroll, or press **↑** and **↓** | Step outward to the larger area around it, or back inward |
+| Press **⌥ Option** | Switch to drawing your own area, then drag to capture it. Press Option again to switch back |
 | Hold **Shift** | Add 16px of matching space around the capture |
 | Press **Esc** | Cancel |
 
@@ -77,6 +80,7 @@ Click the menu bar icon for these.
 - **Show Last Screenshot**: show the newest screenshot in Finder.
 - **Save to Desktop** or **Save to Downloads**: choose where screenshots go.
 - **Also Copy to Clipboard**: turn copying on or off. It's on to begin with.
+- **Show Thumbnail**: turn the corner thumbnail on or off. It's on to begin with.
 - **Launch at Login**: open Clippington automatically when you log in to your Mac.
 - **Check for Updates…**: see whether a newer version of Clippington is out.
 - **Quit Clippington**
@@ -97,7 +101,7 @@ Clippington's full source code is in this repository if you'd like to check what
 
 Hold **Space** to outline individual parts. If the outline is around something too small or too big, keep holding Space and scroll, or press ↑ and ↓, to step outward and inward.
 
-Some apps don't describe their layout to macOS, and in those Clippington can only outline the whole window.
+Some apps don't describe their layout to macOS, and in those Clippington can only outline the whole window. Press **⌥ Option** and drag a box around the part you want instead.
 
 ### How do I start Clippington automatically when I log in?
 
