@@ -56,13 +56,13 @@ Clipframe lives in your menu bar, at the top right of your screen. Its icon is a
 
 1. **Press ⌘ Command + ⇧ Shift + 2**, or click the menu bar icon and choose **Capture**. The screen dims.
 2. **Move your pointer** over what you want. A blue outline shows what will be captured.
-3. **Click** to take the screenshot. You hear a shutter sound, and the file appears on your Desktop.
+3. **Click**, or press **⌘ Command**, to take the screenshot. You hear a shutter sound, and the file appears on your Desktop.
 
 ### While you're choosing
 
 | Do this | To |
 |---|---|
-| Click | Take the screenshot |
+| Click, or press **⌘ Command** | Take the screenshot |
 | Hold **Space** | Outline the single part under your pointer, such as a button, card or panel |
 | Hold Space and scroll, or press **↑** and **↓** | Step outward to the larger area around it, or back inward |
 | Hold **Shift** | Add 16px of matching space around the capture |
@@ -76,6 +76,7 @@ Click the menu bar icon for these.
 - **Show Last Screenshot**: show the newest screenshot in Finder.
 - **Save to Desktop** or **Save to Downloads**: choose where screenshots go.
 - **Also Copy to Clipboard**: turn copying on or off. It's on to begin with.
+- **Launch at Login**: open Clipframe automatically when you log in to your Mac.
 - **Check for Updates…**: see whether a newer version of Clipframe is out.
 - **Quit Clipframe**
 
@@ -99,7 +100,9 @@ Some apps don't describe their layout to macOS, and in those Clipframe can only 
 
 ### How do I start Clipframe automatically when I log in?
 
-Open **System Settings**, go to **General**, then **Login Items & Extensions**. Under **Open at Login**, click **+** and choose Clipframe from your Applications folder.
+Click Clipframe's menu bar icon and choose **Launch at Login**. A tick appears next to it when it's on.
+
+If System Settings opens instead, turn on the switch next to Clipframe under **Login Items & Extensions**. Your Mac sometimes asks you to approve a new login item there first.
 
 ### How do I update Clipframe?
 

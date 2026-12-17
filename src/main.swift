@@ -10,6 +10,7 @@ import Carbon.HIToolbox
 import ScreenCaptureKit
 import ApplicationServices
 import UniformTypeIdentifiers
+import ServiceManagement
 
 // MARK: - Style
 
@@ -190,8 +191,8 @@ final class OverlayView: NSView {
             pill(text, at: NSPoint(x: o.minX, y: min(o.maxY + 6, bounds.maxY - 26)), bg: accent)
         }
         let hint = elementMode
-            ? "Click to capture element · ⇧ adds padding · Scroll or ↑↓ to widen/narrow · Release Space for page · Esc to cancel"
-            : "Click to capture page · ⇧ adds padding · Hold Space for elements · Esc to cancel"
+            ? "Click or ⌘ to capture element · ⇧ adds padding · Scroll or ↑↓ to widen/narrow · Release Space for page · Esc to cancel"
+            : "Click or ⌘ to capture page · ⇧ adds padding · Hold Space for elements · Esc to cancel"
         let size = pillSize(hint)
         pill(hint, at: NSPoint(x: bounds.midX - size.width / 2, y: 28), bg: NSColor.black.withAlphaComponent(0.75))
     }
@@ -233,8 +234,9 @@ private let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
     guard c.isActive else { return Unmanaged.passUnretained(event) }
     let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
     if type == .flagsChanged {
-        // Holding either Shift adds padding. The event still passes through.
+        // Holding either Shift adds padding, and pressing either ⌘ captures. The event still passes through.
         if code == kVK_Shift || code == kVK_RightShift { c.setPadded(event.flags.contains(.maskShift)) }
+        if code == kVK_Command || code == kVK_RightCommand { c.setCommand(event.flags.contains(.maskCommand)) }
         return Unmanaged.passUnretained(event)
     }
     let down = type == .keyDown
@@ -260,6 +262,7 @@ final class Capturer {
     private(set) var isActive = false
     private var elementMode = false
     private var padded = false
+    private var commandDown = false
     private var current: Target?
     private var lastPoint = CGPoint(x: -1, y: -1)
 
@@ -270,6 +273,8 @@ final class Capturer {
         isActive = true
         elementMode = false
         padded = NSEvent.modifierFlags.contains(.shift)
+        // ⌘ is usually still held from ⌘⇧2 when the overlay opens. Only a fresh press captures.
+        commandDown = NSEvent.modifierFlags.contains(.command)
         resolver.resetDepth()
         for screen in NSScreen.screens {
             let p = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -346,6 +351,13 @@ final class Capturer {
         guard on != padded else { return }
         padded = on
         refresh()
+    }
+
+    /// Pressing ⌘ captures, the same as a click.
+    func setCommand(_ down: Bool) {
+        let pressed = down && !commandDown
+        commandDown = down
+        if pressed { captureCurrent() }
     }
 
     func widen(_ step: Int) {
@@ -765,6 +777,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let copy = menu.addItem(withTitle: "Also Copy to Clipboard", action: #selector(toggleCopy), keyEquivalent: "")
         copy.state = (UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true) ? .on : .off
         menu.addItem(.separator())
+        let login = menu.addItem(withTitle: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        switch SMAppService.mainApp.status {
+        case .enabled: login.state = .on
+        case .requiresApproval: login.state = .mixed   // registered, but switched off in System Settings
+        default: login.state = .off
+        }
         menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(withTitle: "Quit Clipframe", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
@@ -798,6 +816,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func capture() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Capturer.shared.start() } }
     @objc func showLast() { if let u = Feedback.lastURL { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
+    @objc func toggleLaunchAtLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled { try service.unregister() } else { try service.register() }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Couldn't change Launch at Login"
+            alert.informativeText = "\(error.localizedDescription)\n\nYou can add Clipframe yourself in System Settings → General → Login Items & Extensions."
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+        // macOS can need the person to switch Clipframe on in System Settings before it opens at login.
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
     @objc func openUpdate() { if let u = Updater.shared.available { NSWorkspace.shared.open(u.page) } }
     @objc func checkForUpdates() {
         Updater.shared.check { newer, ok in
