@@ -756,7 +756,7 @@ func menuBarImage() -> NSImage {
 /// "Update Available" item to the menu, which opens the release page.
 final class Updater {
     static let shared = Updater()
-    static let releasesAPI = URL(string: "https://api.github.com/repos/middleton-ben/clipframe/releases/latest")!
+    static let releasesAPI = URL(string: "https://api.github.com/repos/middleton-ben/clippington/releases/latest")!
 
     struct Release { let version: String; let page: URL }
     private(set) var available: Release?

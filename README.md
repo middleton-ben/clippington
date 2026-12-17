@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/middleton-ben/clipframe/releases/latest/download/Clippington.zip"><b>Download Clippington for Mac</b></a><br>
+  <a href="https://github.com/middleton-ben/clippington/releases/latest/download/Clippington.zip"><b>Download Clippington for Mac</b></a><br>
   <sub>Free · macOS 14 Sonoma or later · Apple Silicon and Intel</sub>
 </p>
 
@@ -30,7 +30,7 @@ The Mac's own screenshot tool can capture a whole window. Clippington goes furth
 
 ## Install it
 
-1. **Download** [Clippington.zip](https://github.com/middleton-ben/clipframe/releases/latest/download/Clippington.zip) and double-click it to unzip it.
+1. **Download** [Clippington.zip](https://github.com/middleton-ben/clippington/releases/latest/download/Clippington.zip) and double-click it to unzip it.
 2. **Drag Clippington into your Applications folder.**
 3. **Open Clippington.** The first time, your Mac will show a message that it can't check Clippington for malicious software. Click **Done**. This happens because Clippington is a free app from an individual, not from the App Store. [Why does this happen?](#why-does-my-mac-warn-me-about-clippington)
 4. **Allow it to open.** Open **System Settings**, go to **Privacy & Security**, scroll down to the message about Clippington and click **Open Anyway**. Enter your Mac password if asked, then click **Open Anyway** once more.
@@ -109,6 +109,15 @@ If System Settings opens instead, turn on the switch next to Clippington under *
 Clippington checks for new versions once a day. When one is out, **Update Available** appears at the top of its menu. You can also choose **Check for Updates…** from the menu at any time.
 
 To update, download the latest version from the link above and replace the old app in your Applications folder. Your Mac treats the new version as a different app, so you'll need to do the **Open Anyway** step and turn the two permissions on again. If Clippington is already listed under a permission, remove it with the **−** button and add it again.
+
+### I used Clipframe. How do I switch to Clippington?
+
+Clippington used to be called Clipframe. Your Mac treats Clippington as a new app, so it doesn't replace Clipframe on its own.
+
+1. Quit Clipframe from its menu bar icon, then drag Clipframe from your Applications folder to the Bin.
+2. Install Clippington by following [Install it](#install-it), including turning on its two permissions.
+3. If you had Clipframe open at login, choose **Launch at Login** from Clippington's menu.
+4. Optionally, remove Clipframe from **Accessibility** and **Screen & System Audio Recording** in **System Settings** → **Privacy & Security**, by selecting it and clicking **−**.
 
 ### How do I uninstall Clippington?
 
