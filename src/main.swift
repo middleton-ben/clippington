@@ -195,12 +195,40 @@ final class OverlayView: NSView {
             pill(text, at: NSPoint(x: o.minX, y: min(o.maxY + 6, bounds.maxY - 26)), bg: labelBackground)
         }
         let hint = drawMode
-            ? "Drag to capture an area · ⇧ adds padding · ⌥ to auto-select · Esc to cancel"
+            ? "Drag to capture an area · ⇧ adds padding · Esc to cancel"
             : elementMode
             ? "Click or ⌘ to capture element · ⇧ adds padding · Scroll or ↑↓ to widen/narrow · Release Space for page · Esc to cancel"
-            : "Click or ⌘ to capture page · ⇧ adds padding · Hold Space for elements · ⌥ to draw · Esc to cancel"
+            : "Click or ⌘ to capture page · ⇧ adds padding · Hold Space for elements · Esc to cancel"
         let size = pillSize(hint)
         pill(hint, at: NSPoint(x: bounds.midX - size.width / 2, y: 28), bg: NSColor.black.withAlphaComponent(0.75))
+        drawSwitcher(above: 28 + size.height + 8)
+    }
+
+    // The two capture modes as a segmented switch above the hint. Clicking a segment switches to it, as ⌥ does.
+    private let modeTitles = ["Auto-select", "Draw area"]
+    private var segmentRects: [NSRect] = []
+    private func drawSwitcher(above y: CGFloat) {
+        let suffix = "⌥ to switch"
+        let suffixAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white.withAlphaComponent(0.6)]
+        let widths = modeTitles.map { ($0 as NSString).size(withAttributes: attrs).width + 24 }
+        let suffixWidth = (suffix as NSString).size(withAttributes: suffixAttrs).width + 20
+        let height: CGFloat = 28
+        let box = NSRect(x: bounds.midX - (widths.reduce(0, +) + 4 + suffixWidth) / 2, y: y, width: widths.reduce(0, +) + 4 + suffixWidth, height: height)
+        NSColor.black.withAlphaComponent(0.75).setFill()
+        NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
+        let active = NSColor(srgbRed: 0xC2 / 255, green: 0x41 / 255, blue: 0x0C / 255, alpha: 1)   // the label pill's deep ember
+        var x = box.minX + 2
+        segmentRects = []
+        for (i, title) in modeTitles.enumerated() {
+            let r = NSRect(x: x, y: box.minY + 2, width: widths[i], height: height - 4)
+            segmentRects.append(r)
+            if (i == 1) == drawMode { active.setFill(); NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill() }
+            let t = (title as NSString).size(withAttributes: attrs)
+            (title as NSString).draw(at: NSPoint(x: r.midX - t.width / 2, y: r.midY - t.height / 2), withAttributes: attrs)
+            x += widths[i]
+        }
+        let t = (suffix as NSString).size(withAttributes: suffixAttrs)
+        (suffix as NSString).draw(at: NSPoint(x: x + 10, y: box.midY - t.height / 2), withAttributes: suffixAttrs)
     }
 
     private var attrs: [NSAttributedString.Key: Any] {
@@ -218,6 +246,8 @@ final class OverlayView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard let c = controller else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        if let i = segmentRects.firstIndex(where: { $0.contains(p) }) { c.setDrawing(i == 1); return }
         c.isDrawing ? c.beginDraw() : c.captureCurrent()
     }
     override func mouseDragged(with event: NSEvent) { controller?.updateDraw() }
@@ -389,8 +419,12 @@ final class Capturer {
     func setOption(_ down: Bool) {
         let pressed = down && !optionDown
         optionDown = down
-        guard pressed, drawStart == nil else { return }
-        isDrawing.toggle()
+        if pressed { setDrawing(!isDrawing) }
+    }
+
+    func setDrawing(_ on: Bool) {
+        guard on != isDrawing, drawStart == nil else { return }
+        isDrawing = on
         elementMode = false
         drawnRect = nil
         resolver.resetDepth()
@@ -724,7 +758,7 @@ enum Feedback {
 
 /// A preview of the last screenshot in the bottom-right corner, like the one macOS shows. It slides
 /// away after a few seconds unless the pointer is over it. Click it to open the file, drag it
-/// into another app to drop the file there, or right-click it for Copy, Markup, Share and Delete.
+/// into another app to drop the file there, or right-click it for Copy and Delete, Markup, Share and more.
 final class Thumbnail: NSView, NSDraggingSource {
     private static var panel: NSPanel?
     private static var hideTimer: Timer?
@@ -838,7 +872,7 @@ final class Thumbnail: NSView, NSDraggingSource {
         Self.hideTimer?.invalidate()
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector) { menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self }
-        add("Copy", #selector(copyImage))
+        add("Copy and Delete", #selector(copyAndDelete))
         add("Markup", #selector(markup))
         let share = NSMenuItem(title: "Share", action: nil, keyEquivalent: "")
         let services = NSMenu()
@@ -856,13 +890,13 @@ final class Thumbnail: NSView, NSDraggingSource {
         if Self.panel?.contentView === self, !hovering { Self.scheduleHide() }
     }
 
-    @objc private func copyImage() {
-        let item = NSPasteboardItem()
-        if let data = try? Data(contentsOf: url) { item.setData(data, forType: .png) }
-        item.setString(url.absoluteString, forType: .fileURL)
+    /// Puts the image on the clipboard and moves the file to the Trash, for a screenshot that only
+    /// needs pasting once. Only the image goes on the clipboard: a link to the file would point at the Trash.
+    @objc private func copyAndDelete() {
+        guard let data = try? Data(contentsOf: url) else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([item])
-        Self.dismiss(animated: true)
+        NSPasteboard.general.setData(data, forType: .png)
+        trash()
     }
     @objc private func markup() {
         Self.dismiss(animated: true)
@@ -1095,7 +1129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desk.state = downloads ? .off : .on
         let dl = menu.addItem(withTitle: "Save to Downloads", action: #selector(saveDownloads), keyEquivalent: "")
         dl.state = downloads ? .on : .off
-        let copy = menu.addItem(withTitle: "Also Copy to Clipboard", action: #selector(toggleCopy), keyEquivalent: "")
+        let copy = menu.addItem(withTitle: "Copy to Clipboard", action: #selector(toggleCopy), keyEquivalent: "")
         copy.state = (UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true) ? .on : .off
         let thumb = menu.addItem(withTitle: "Show Thumbnail", action: #selector(toggleThumbnail), keyEquivalent: "")
         thumb.state = (UserDefaults.standard.object(forKey: "showThumbnail") as? Bool ?? true) ? .on : .off
