@@ -52,7 +52,7 @@ If Clipframe still says it is missing a permission, quit it from the menu bar an
 
 ## How to use it
 
-Clipframe lives in your menu bar, at the top right of your screen. Its icon is a small square inside a frame made of two corner marks, like the app icon. It has no window of its own.
+Clipframe lives in your menu bar, at the top right of your screen. Its icon is a rounded square between two corner marks, like a one-colour version of the app icon. It has no window of its own.
 
 1. **Press ⌘ Command + ⇧ Shift + 2**, or click the menu bar icon and choose **Capture**. The screen dims.
 2. **Move your pointer** over what you want. A blue outline shows what will be captured.
