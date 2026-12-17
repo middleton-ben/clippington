@@ -1,5 +1,6 @@
-// Draws Clipframe's app icon as a 1024×1024 PNG: a white macOS tile, a glass square filled
-// with a cobalt-and-ember mesh gradient, and two viewfinder corners in tinted glass.
+// Draws Clippington's app icon as a 1024×1024 PNG: a white macOS tile and a bow tie with a cobalt
+// wing and an ember wing in tinted glass. Its knot is a glass square filled with a
+// cobalt-and-ember mesh gradient, with two white viewfinder corners.
 // Run it with icon/make-icon.sh, which also builds AppIcon.icns.
 
 import AppKit
@@ -117,7 +118,20 @@ func glassSquare(_ c: Canvas, _ r: CGRect, radius: CGFloat) {
     c.ctx.restoreGState()
 }
 
-// MARK: - Viewfinder corners
+// MARK: - Bow tie
+
+/// One wing of the bow tie, pointing left (dir = -1) or right (dir = 1) from the knot.
+func wing(cx: CGFloat, cy: CGFloat, dir: CGFloat) -> CGPath {
+    let inner = cx + dir * 70, outer = cx + dir * 300
+    let p = CGMutablePath()
+    p.move(to: CGPoint(x: inner, y: cy - 62))
+    p.addQuadCurve(to: CGPoint(x: outer, y: cy - 150), control: CGPoint(x: cx + dir * 180, y: cy - 108))
+    p.addQuadCurve(to: CGPoint(x: outer, y: cy + 150), control: CGPoint(x: outer - dir * 44, y: cy))
+    p.addQuadCurve(to: CGPoint(x: inner, y: cy + 62), control: CGPoint(x: cx + dir * 180, y: cy + 108))
+    p.closeSubpath()
+    // Round the wing's points so it reads as cloth, not a hard triangle.
+    return p.union(p.copy(strokingWithWidth: 40, lineCap: .round, lineJoin: .round, miterLimit: 10))
+}
 
 /// One viewfinder corner as a filled outline. `corner` is 0 for top-left, 2 for bottom-right.
 func bracket(_ sel: CGRect, corner: Int, arm: CGFloat, width: CGFloat) -> CGPath {
@@ -149,10 +163,25 @@ func tintedGlass(_ c: Canvas, _ shape: CGPath, _ color: CGColor, sheenFromMax: B
 
 let c = Canvas()
 tile(c)
-glassSquare(c, CGRect(x: 322, y: 322, width: 380, height: 380), radius: 86)
-let frame = CGRect(x: 250, y: 250, width: 524, height: 524)
-tintedGlass(c, bracket(frame, corner: 0, arm: 104, width: 44), cobalt, sheenFromMax: false)
-tintedGlass(c, bracket(frame, corner: 2, arm: 104, width: 44), ember, sheenFromMax: true)
+
+let cx: CGFloat = 512, cy: CGFloat = 512
+// A soft shadow under the whole tie, like the one on every screenshot.
+c.ctx.saveGState()
+c.ctx.setShadow(offset: CGSize(width: 0, height: 14), blur: 30, color: CGColor(gray: 0, alpha: 0.20))
+c.fill(wing(cx: cx, cy: cy, dir: -1).union(wing(cx: cx, cy: cy, dir: 1)), white)
+c.ctx.restoreGState()
+tintedGlass(c, wing(cx: cx, cy: cy, dir: -1), cobalt, sheenFromMax: false)
+tintedGlass(c, wing(cx: cx, cy: cy, dir: 1), ember, sheenFromMax: true)
+
+let knot = CGRect(x: cx - 132, y: cy - 132, width: 264, height: 264)
+c.ctx.saveGState()
+c.ctx.setShadow(offset: CGSize(width: 0, height: 8), blur: 20, color: CGColor(gray: 0, alpha: 0.25))
+c.fill(continuous(knot, 64), white)
+c.ctx.restoreGState()
+glassSquare(c, knot, radius: 64)
+let sel = knot.insetBy(dx: 56, dy: 56)
+c.fill(bracket(sel, corner: 0, arm: 56, width: 24), white)
+c.fill(bracket(sel, corner: 2, arm: 56, width: 24), white)
 
 let out = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "AppIcon.png")
 try! NSBitmapImageRep(cgImage: c.image()).representation(using: .png, properties: [:])!.write(to: out)

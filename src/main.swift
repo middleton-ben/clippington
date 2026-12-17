@@ -1,4 +1,4 @@
-// Clipframe: a menu bar screenshot tool.
+// Clippington: a menu bar screenshot tool.
 // Hover highlights the page (a browser's web content) or the window under the cursor.
 // Hold Space to highlight individual UI elements; scroll or use ↑/↓ to widen or narrow.
 // Hold Shift to add 16pt of padding in the surrounding background colour.
@@ -613,13 +613,13 @@ enum Saver {
         }
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
-            throw NSError(domain: "Clipframe", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
+            throw NSError(domain: "Clippington", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
         }
         // DPI metadata so a 2x capture opens at its on-screen size in Preview, Figma, Keynote, etc.
         let props = [kCGImagePropertyDPIWidth: 72 * scale, kCGImagePropertyDPIHeight: 72 * scale] as CFDictionary
         CGImageDestinationAddImage(dest, img, props)
         guard CGImageDestinationFinalize(dest) else {
-            throw NSError(domain: "Clipframe", code: 2, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
+            throw NSError(domain: "Clippington", code: 2, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
         }
         try (data as Data).write(to: url)
         if UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true {
@@ -652,9 +652,9 @@ enum Permissions {
         if !ax { missing.append("Accessibility (to find elements under the cursor and read Space/Esc)") }
         if !screen { missing.append("Screen & System Audio Recording (to capture pixels)") }
         let a = NSAlert()
-        a.messageText = "Clipframe needs permission"
-        a.informativeText = "Turn on Clipframe in System Settings → Privacy & Security for:\n\n• " + missing.joined(separator: "\n• ")
-            + "\n\nScreen Recording only takes effect after you quit and reopen Clipframe."
+        a.messageText = "Clippington needs permission"
+        a.informativeText = "Turn on Clippington in System Settings → Privacy & Security for:\n\n• " + missing.joined(separator: "\n• ")
+            + "\n\nScreen Recording only takes effect after you quit and reopen Clippington."
         a.addButton(withTitle: "Open System Settings")
         a.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
@@ -679,6 +679,62 @@ func registerHotKey() {
     RegisterEventHotKey(UInt32(kVK_ANSI_2), UInt32(cmdKey | shiftKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
 }
 
+// MARK: - Menu bar icon
+
+/// The menu bar icon: a bow tie whose knot has viewfinder corners cut out of it, drawn at 18 × 18
+/// points. It is a template image, so macOS colours it for light and dark menu bars and for the
+/// highlight while the menu is open.
+func menuBarImage() -> NSImage {
+    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        let cx: CGFloat = 9, cy: CGFloat = 9
+        func wing(_ dir: CGFloat) -> CGPath {
+            // The wing starts just outside the clear ring around the knot, so the ring never cuts it.
+            let inner = cx + dir * 4.2, outer = cx + dir * 8.4
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: inner, y: cy - 1.9))
+            p.addLine(to: CGPoint(x: outer, y: cy - 5.3))
+            p.addQuadCurve(to: CGPoint(x: outer, y: cy + 5.3), control: CGPoint(x: outer - dir * 1.4, y: cy))
+            p.addLine(to: CGPoint(x: inner, y: cy + 1.9))
+            p.closeSubpath()
+            return p
+        }
+        func rounded(_ r: CGRect, _ radius: CGFloat) -> CGPath {
+            CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        func corner(_ sel: CGRect, topLeft: Bool, arm: CGFloat) -> CGPath {
+            let (x, y, d): (CGFloat, CGFloat, CGFloat) = topLeft ? (sel.minX, sel.minY, 1) : (sel.maxX, sel.maxY, -1)
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: x, y: y + d * arm))
+            p.addLine(to: CGPoint(x: x, y: y))
+            p.addLine(to: CGPoint(x: x + d * arm, y: y))
+            return p.copy(strokingWithWidth: 1.0, lineCap: .round, lineJoin: .round, miterLimit: 10)
+        }
+        ctx.setFillColor(NSColor.black.cgColor)
+        for dir in [CGFloat(-1), 1] {
+            // A thin stroke rounds the wing's points, as on the app icon. The stroke and the body are
+            // filled one at a time: filled as one path, their opposite windings cancel and leave a hole.
+            let w = wing(dir)
+            ctx.addPath(w.copy(strokingWithWidth: 1.0, lineCap: .round, lineJoin: .round, miterLimit: 10)); ctx.fillPath()
+            ctx.addPath(w); ctx.fillPath()
+        }
+        let knot = CGRect(x: 6, y: 6, width: 6, height: 6)
+        // A clear ring around the knot keeps it apart from the wings.
+        ctx.setBlendMode(.clear)
+        ctx.addPath(rounded(knot.insetBy(dx: -0.9, dy: -0.9), 2.5)); ctx.fillPath()
+        ctx.setBlendMode(.normal)
+        ctx.addPath(rounded(knot, 1.7)); ctx.fillPath()
+        // The viewfinder corners are cut out of the knot.
+        ctx.setBlendMode(.clear)
+        let sel = knot.insetBy(dx: 1.5, dy: 1.5)
+        ctx.addPath(corner(sel, topLeft: true, arm: 1.5)); ctx.addPath(corner(sel, topLeft: false, arm: 1.5)); ctx.fillPath()
+        return true
+    }
+    image.isTemplate = true
+    image.accessibilityDescription = "Clippington"
+    return image
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -686,7 +742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Clipframe")
+        item.button?.image = menuBarImage()
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
@@ -709,7 +765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let copy = menu.addItem(withTitle: "Also Copy to Clipboard", action: #selector(toggleCopy), keyEquivalent: "")
         copy.state = (UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true) ? .on : .off
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Clipframe", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: "Quit Clippington", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
     }
 
@@ -724,8 +780,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 // Two command-line modes for testing the image pipeline without taking a screenshot:
-//   Clipframe --style in.png out.png [scale]   applies the corner, border and shadow styling
-//   Clipframe --pad in.png out.png             treats the outer 32px as the surroundings and pads with their colour
+//   Clippington --style in.png out.png [scale]   applies the corner, border and shadow styling
+//   Clippington --pad in.png out.png             treats the outer 32px as the surroundings and pads with their colour
 let args = CommandLine.arguments
 if args.count >= 4, args[1] == "--pad" {
     guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[2]) as CFURL, nil),
