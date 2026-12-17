@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/example.png" width="560" alt="A sample card captured with Clippington, with rounded corners, a fine border and a soft shadow">
+  <img src="docs/demo.gif" width="720" alt="Clippington on apple.com: the whole page is outlined, holding Space outlines the Shop gifts button, the arrow keys widen the outline to the hero section and step back down to the button, Shift adds padding, and a click saves the button with rounded corners, a fine border and a soft shadow">
 </p>
 
 ## What it does
@@ -56,13 +56,13 @@ Clippington lives in your menu bar, at the top right of your screen, as a small 
 
 1. **Press ⌘ Command + ⇧ Shift + 2**, or click the menu bar icon and choose **Capture**. The screen dims.
 2. **Move your pointer** over what you want. A blue outline shows what will be captured.
-3. **Click** to take the screenshot. You hear a shutter sound, and the file appears on your Desktop.
+3. **Click**, or press **⌘ Command**, to take the screenshot. You hear a shutter sound, and the file appears on your Desktop.
 
 ### While you're choosing
 
 | Do this | To |
 |---|---|
-| Click | Take the screenshot |
+| Click, or press **⌘ Command** | Take the screenshot |
 | Hold **Space** | Outline the single part under your pointer, such as a button, card or panel |
 | Hold Space and scroll, or press **↑** and **↓** | Step outward to the larger area around it, or back inward |
 | Hold **Shift** | Add 16px of matching space around the capture |
@@ -76,7 +76,11 @@ Click the menu bar icon for these.
 - **Show Last Screenshot**: show the newest screenshot in Finder.
 - **Save to Desktop** or **Save to Downloads**: choose where screenshots go.
 - **Also Copy to Clipboard**: turn copying on or off. It's on to begin with.
+- **Launch at Login**: open Clippington automatically when you log in to your Mac.
+- **Check for Updates…**: see whether a newer version of Clippington is out.
 - **Quit Clippington**
+
+When a new version is out, **Update Available** appears at the top of the menu. Click it to open the download page.
 
 Screenshots are named the same way as the Mac's own, for example `Screenshot 2026-12-17 at 14.05.32.png`.
 
@@ -86,7 +90,7 @@ Screenshots are named the same way as the Mac's own, for example `Screenshot 202
 
 Apple charges developers a yearly fee to have their apps checked and approved, and Clippington is a free personal project that hasn't been through that process. Your Mac shows the warning for any app that hasn't. Clicking **Open Anyway** in Privacy & Security tells your Mac you trust this one.
 
-Clippington's full source code is in this repository if you'd like to check what it does. It doesn't connect to the internet.
+Clippington's full source code is in this repository if you'd like to check what it does. The only time it connects to the internet is once a day, to ask GitHub whether there's a newer version. It sends nothing about you or your screenshots.
 
 ### The outline is around the whole window, not the part I want
 
@@ -96,11 +100,15 @@ Some apps don't describe their layout to macOS, and in those Clippington can onl
 
 ### How do I start Clippington automatically when I log in?
 
-Open **System Settings**, go to **General**, then **Login Items & Extensions**. Under **Open at Login**, click **+** and choose Clippington from your Applications folder.
+Click Clippington's menu bar icon and choose **Launch at Login**. A tick appears next to it when it's on.
+
+If System Settings opens instead, turn on the switch next to Clippington under **Login Items & Extensions**. Your Mac sometimes asks you to approve a new login item there first.
 
 ### How do I update Clippington?
 
-Download the latest version from the link above and replace the old app in your Applications folder. Your Mac treats the new version as a different app, so you'll need to do the **Open Anyway** step and turn the two permissions on again. If Clippington is already listed under a permission, remove it with the **−** button and add it again.
+Clippington checks for new versions once a day. When one is out, **Update Available** appears at the top of its menu. You can also choose **Check for Updates…** from the menu at any time.
+
+To update, download the latest version from the link above and replace the old app in your Applications folder. Your Mac treats the new version as a different app, so you'll need to do the **Open Anyway** step and turn the two permissions on again. If Clippington is already listed under a permission, remove it with the **−** button and add it again.
 
 ### How do I uninstall Clippington?
 

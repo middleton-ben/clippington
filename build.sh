@@ -8,8 +8,8 @@
 set -e
 cd "${0:A:h}"
 
-VERSION="1.0.0"
-BUILD_NUMBER="1"
+VERSION="2.0.0"
+BUILD_NUMBER="7"
 APP=build/Clippington.app
 
 rm -rf build

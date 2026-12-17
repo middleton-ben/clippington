@@ -10,6 +10,7 @@ import Carbon.HIToolbox
 import ScreenCaptureKit
 import ApplicationServices
 import UniformTypeIdentifiers
+import ServiceManagement
 
 // MARK: - Style
 
@@ -174,7 +175,9 @@ final class OverlayView: NSView {
         NSColor.black.withAlphaComponent(0.22).setFill(); dim.fill()
 
         if let h = highlight, let o = outer {
-            let accent = NSColor.systemBlue
+            let accent = NSColor(srgbRed: 0xF2 / 255, green: 0x54 / 255, blue: 0x1B / 255, alpha: 1)       // ember
+            // White text on ember is hard to read at label size, so the label sits on the deeper ember.
+            let labelBackground = NSColor(srgbRed: 0xC2 / 255, green: 0x41 / 255, blue: 0x0C / 255, alpha: 1)
             accent.withAlphaComponent(0.08).setFill(); o.fill()
             let border = NSBezierPath(rect: o.insetBy(dx: 1, dy: 1)); border.lineWidth = 2
             accent.setStroke(); border.stroke()
@@ -187,11 +190,11 @@ final class OverlayView: NSView {
 
             let extra = padding > 0 ? "  + \(Int(padding)) padding" : ""
             let text = "\(label)\(extra)  \(Int(o.width)) × \(Int(o.height))"
-            pill(text, at: NSPoint(x: o.minX, y: min(o.maxY + 6, bounds.maxY - 26)), bg: accent)
+            pill(text, at: NSPoint(x: o.minX, y: min(o.maxY + 6, bounds.maxY - 26)), bg: labelBackground)
         }
         let hint = elementMode
-            ? "Click to capture element · ⇧ adds padding · Scroll or ↑↓ to widen/narrow · Release Space for page · Esc to cancel"
-            : "Click to capture page · ⇧ adds padding · Hold Space for elements · Esc to cancel"
+            ? "Click or ⌘ to capture element · ⇧ adds padding · Scroll or ↑↓ to widen/narrow · Release Space for page · Esc to cancel"
+            : "Click or ⌘ to capture page · ⇧ adds padding · Hold Space for elements · Esc to cancel"
         let size = pillSize(hint)
         pill(hint, at: NSPoint(x: bounds.midX - size.width / 2, y: 28), bg: NSColor.black.withAlphaComponent(0.75))
     }
@@ -233,8 +236,9 @@ private let keyTapCallback: CGEventTapCallBack = { _, type, event, _ in
     guard c.isActive else { return Unmanaged.passUnretained(event) }
     let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
     if type == .flagsChanged {
-        // Holding either Shift adds padding. The event still passes through.
+        // Holding either Shift adds padding, and pressing either ⌘ captures. The event still passes through.
         if code == kVK_Shift || code == kVK_RightShift { c.setPadded(event.flags.contains(.maskShift)) }
+        if code == kVK_Command || code == kVK_RightCommand { c.setCommand(event.flags.contains(.maskCommand)) }
         return Unmanaged.passUnretained(event)
     }
     let down = type == .keyDown
@@ -260,6 +264,7 @@ final class Capturer {
     private(set) var isActive = false
     private var elementMode = false
     private var padded = false
+    private var commandDown = false
     private var current: Target?
     private var lastPoint = CGPoint(x: -1, y: -1)
 
@@ -270,6 +275,8 @@ final class Capturer {
         isActive = true
         elementMode = false
         padded = NSEvent.modifierFlags.contains(.shift)
+        // ⌘ is usually still held from ⌘⇧2 when the overlay opens. Only a fresh press captures.
+        commandDown = NSEvent.modifierFlags.contains(.command)
         resolver.resetDepth()
         for screen in NSScreen.screens {
             let p = OverlayPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -346,6 +353,13 @@ final class Capturer {
         guard on != padded else { return }
         padded = on
         refresh()
+    }
+
+    /// Pressing ⌘ captures, the same as a click.
+    func setCommand(_ down: Bool) {
+        let pressed = down && !commandDown
+        commandDown = down
+        if pressed { captureCurrent() }
     }
 
     func widen(_ step: Int) {
@@ -735,6 +749,57 @@ func menuBarImage() -> NSImage {
     return image
 }
 
+// MARK: - Update check
+
+/// Asks GitHub once a day whether a newer release of Clippington exists. It sends nothing but the
+/// request itself, and never downloads or installs anything: a newer release only adds an
+/// "Update Available" item to the menu, which opens the release page.
+final class Updater {
+    static let shared = Updater()
+    static let releasesAPI = URL(string: "https://api.github.com/repos/middleton-ben/clipframe/releases/latest")!
+
+    struct Release { let version: String; let page: URL }
+    private(set) var available: Release?
+    private var timer: Timer?
+
+    var currentVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
+
+    func start() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { self.check() }
+        timer = Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { _ in self.check() }
+    }
+
+    /// `done` runs on the main thread with the newer release, or nil if there isn't one or the check failed.
+    func check(done: ((Release?, Bool) -> Void)? = nil) {
+        var request = URLRequest(url: Self.releasesAPI, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Clippington/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            var newer: Release?
+            let ok = error == nil && data != nil
+            if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let tag = json["tag_name"] as? String, let page = (json["html_url"] as? String).flatMap(URL.init(string:)) {
+                let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                if Self.isNewer(version, than: self.currentVersion) { newer = Release(version: version, page: page) }
+            }
+            DispatchQueue.main.async {
+                if ok { self.available = newer }
+                done?(newer, ok)
+            }
+        }.resume()
+    }
+
+    /// Compares dotted version numbers part by part, so 1.0.10 is newer than 1.0.9.
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p > q }
+        }
+        return false
+    }
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -748,10 +813,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu
         registerHotKey()
         _ = Permissions.ensure()
+        Updater.shared.start()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if let update = Updater.shared.available {
+            menu.addItem(withTitle: "Update Available: Clippington \(update.version)…", action: #selector(openUpdate), keyEquivalent: "")
+            menu.addItem(.separator())
+        }
         let cap = NSMenuItem(title: "Capture", action: #selector(capture), keyEquivalent: "2")
         cap.keyEquivalentModifierMask = [.command, .shift]
         menu.addItem(cap)
@@ -765,12 +835,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let copy = menu.addItem(withTitle: "Also Copy to Clipboard", action: #selector(toggleCopy), keyEquivalent: "")
         copy.state = (UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true) ? .on : .off
         menu.addItem(.separator())
+        let login = menu.addItem(withTitle: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        switch SMAppService.mainApp.status {
+        case .enabled: login.state = .on
+        case .requiresApproval: login.state = .mixed   // registered, but switched off in System Settings
+        default: login.state = .off
+        }
+        menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(withTitle: "Quit Clippington", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
     }
 
     @objc func capture() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Capturer.shared.start() } }
     @objc func showLast() { if let u = Feedback.lastURL { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
+    @objc func toggleLaunchAtLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled { try service.unregister() } else { try service.register() }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Couldn't change Launch at Login"
+            alert.informativeText = "\(error.localizedDescription)\n\nYou can add Clippington yourself in System Settings → General → Login Items & Extensions."
+            NSApp.activate(ignoringOtherApps: true)
+            alert.runModal()
+        }
+        // macOS can need the person to switch Clippington on in System Settings before it opens at login.
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+    }
+    @objc func openUpdate() { if let u = Updater.shared.available { NSWorkspace.shared.open(u.page) } }
+    @objc func checkForUpdates() {
+        Updater.shared.check { newer, ok in
+            let alert = NSAlert()
+            if let newer {
+                alert.messageText = "Clippington \(newer.version) is available"
+                alert.informativeText = "You have version \(Updater.shared.currentVersion). The download page explains how to update."
+                alert.addButton(withTitle: "Open Download Page"); alert.addButton(withTitle: "Later")
+            } else if ok {
+                alert.messageText = "Clippington is up to date"
+                alert.informativeText = "Version \(Updater.shared.currentVersion) is the newest release."
+            } else {
+                alert.messageText = "Couldn't check for updates"
+                alert.informativeText = "Clippington couldn't reach GitHub. Check your internet connection and try again."
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn, let newer { NSWorkspace.shared.open(newer.page) }
+        }
+    }
     @objc func saveDesktop() { UserDefaults.standard.set("desktop", forKey: "saveLocation") }
     @objc func saveDownloads() { UserDefaults.standard.set("downloads", forKey: "saveLocation") }
     @objc func toggleCopy() {
@@ -782,7 +892,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 // Two command-line modes for testing the image pipeline without taking a screenshot:
 //   Clippington --style in.png out.png [scale]   applies the corner, border and shadow styling
 //   Clippington --pad in.png out.png             treats the outer 32px as the surroundings and pads with their colour
+//   Clippington --check-update                   asks GitHub for the newest release, as the daily check does
 let args = CommandLine.arguments
+if args.count >= 2, args[1] == "--check-update" {
+    // Test: asks GitHub as the app does, and reports what it found.
+    Updater.shared.check { newer, ok in
+        print(ok ? "this is \(Updater.shared.currentVersion); newer release: \(newer.map { "\($0.version) at \($0.page)" } ?? "none")" : "check failed")
+        exit(ok ? 0 : 1)
+    }
+    RunLoop.main.run()
+}
 if args.count >= 4, args[1] == "--pad" {
     guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[2]) as CFURL, nil),
           let big = CGImageSourceCreateImageAtIndex(src, 0, nil) else { print("can't read \(args[2])"); exit(1) }
