@@ -76,7 +76,10 @@ Click the menu bar icon for these.
 - **Show Last Screenshot**: show the newest screenshot in Finder.
 - **Save to Desktop** or **Save to Downloads**: choose where screenshots go.
 - **Also Copy to Clipboard**: turn copying on or off. It's on to begin with.
+- **Check for Updates…**: see whether a newer version of Clipframe is out.
 - **Quit Clipframe**
+
+When a new version is out, **Update Available** appears at the top of the menu. Click it to open the download page.
 
 Screenshots are named the same way as the Mac's own, for example `Screenshot 2026-12-17 at 14.05.32.png`.
 
@@ -86,7 +89,7 @@ Screenshots are named the same way as the Mac's own, for example `Screenshot 202
 
 Apple charges developers a yearly fee to have their apps checked and approved, and Clipframe is a free personal project that hasn't been through that process. Your Mac shows the warning for any app that hasn't. Clicking **Open Anyway** in Privacy & Security tells your Mac you trust this one.
 
-Clipframe's full source code is in this repository if you'd like to check what it does. It doesn't connect to the internet.
+Clipframe's full source code is in this repository if you'd like to check what it does. The only time it connects to the internet is once a day, to ask GitHub whether there's a newer version. It sends nothing about you or your screenshots.
 
 ### The outline is around the whole window, not the part I want
 
@@ -100,7 +103,9 @@ Open **System Settings**, go to **General**, then **Login Items & Extensions**. 
 
 ### How do I update Clipframe?
 
-Download the latest version from the link above and replace the old app in your Applications folder. Your Mac treats the new version as a different app, so you'll need to do the **Open Anyway** step and turn the two permissions on again. If Clipframe is already listed under a permission, remove it with the **−** button and add it again.
+Clipframe checks for new versions once a day. When one is out, **Update Available** appears at the top of its menu. You can also choose **Check for Updates…** from the menu at any time.
+
+To update, download the latest version from the link above and replace the old app in your Applications folder. Your Mac treats the new version as a different app, so you'll need to do the **Open Anyway** step and turn the two permissions on again. If Clipframe is already listed under a permission, remove it with the **−** button and add it again.
 
 ### How do I uninstall Clipframe?
 

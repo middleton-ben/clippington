@@ -679,6 +679,57 @@ func registerHotKey() {
     RegisterEventHotKey(UInt32(kVK_ANSI_2), UInt32(cmdKey | shiftKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
 }
 
+// MARK: - Update check
+
+/// Asks GitHub once a day whether a newer release of Clipframe exists. It sends nothing but the
+/// request itself, and never downloads or installs anything: a newer release only adds an
+/// "Update Available" item to the menu, which opens the release page.
+final class Updater {
+    static let shared = Updater()
+    static let releasesAPI = URL(string: "https://api.github.com/repos/middleton-ben/clipframe/releases/latest")!
+
+    struct Release { let version: String; let page: URL }
+    private(set) var available: Release?
+    private var timer: Timer?
+
+    var currentVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
+
+    func start() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { self.check() }
+        timer = Timer.scheduledTimer(withTimeInterval: 24 * 60 * 60, repeats: true) { _ in self.check() }
+    }
+
+    /// `done` runs on the main thread with the newer release, or nil if there isn't one or the check failed.
+    func check(done: ((Release?, Bool) -> Void)? = nil) {
+        var request = URLRequest(url: Self.releasesAPI, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Clipframe/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        URLSession.shared.dataTask(with: request) { data, _, error in
+            var newer: Release?
+            let ok = error == nil && data != nil
+            if let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let tag = json["tag_name"] as? String, let page = (json["html_url"] as? String).flatMap(URL.init(string:)) {
+                let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+                if Self.isNewer(version, than: self.currentVersion) { newer = Release(version: version, page: page) }
+            }
+            DispatchQueue.main.async {
+                if ok { self.available = newer }
+                done?(newer, ok)
+            }
+        }.resume()
+    }
+
+    /// Compares dotted version numbers part by part, so 1.0.10 is newer than 1.0.9.
+    static func isNewer(_ a: String, than b: String) -> Bool {
+        let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(x.count, y.count) {
+            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
+            if p != q { return p > q }
+        }
+        return false
+    }
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -692,10 +743,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = menu
         registerHotKey()
         _ = Permissions.ensure()
+        Updater.shared.start()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if let update = Updater.shared.available {
+            menu.addItem(withTitle: "Update Available: Clipframe \(update.version)…", action: #selector(openUpdate), keyEquivalent: "")
+            menu.addItem(.separator())
+        }
         let cap = NSMenuItem(title: "Capture", action: #selector(capture), keyEquivalent: "2")
         cap.keyEquivalentModifierMask = [.command, .shift]
         menu.addItem(cap)
@@ -709,6 +765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let copy = menu.addItem(withTitle: "Also Copy to Clipboard", action: #selector(toggleCopy), keyEquivalent: "")
         copy.state = (UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true) ? .on : .off
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         menu.addItem(withTitle: "Quit Clipframe", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.items.forEach { if $0.action != #selector(NSApplication.terminate(_:)) { $0.target = self } }
     }
@@ -741,6 +798,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func capture() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Capturer.shared.start() } }
     @objc func showLast() { if let u = Feedback.lastURL { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
+    @objc func openUpdate() { if let u = Updater.shared.available { NSWorkspace.shared.open(u.page) } }
+    @objc func checkForUpdates() {
+        Updater.shared.check { newer, ok in
+            let alert = NSAlert()
+            if let newer {
+                alert.messageText = "Clipframe \(newer.version) is available"
+                alert.informativeText = "You have version \(Updater.shared.currentVersion). The download page explains how to update."
+                alert.addButton(withTitle: "Open Download Page"); alert.addButton(withTitle: "Later")
+            } else if ok {
+                alert.messageText = "Clipframe is up to date"
+                alert.informativeText = "Version \(Updater.shared.currentVersion) is the newest release."
+            } else {
+                alert.messageText = "Couldn't check for updates"
+                alert.informativeText = "Clipframe couldn't reach GitHub. Check your internet connection and try again."
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            if alert.runModal() == .alertFirstButtonReturn, let newer { NSWorkspace.shared.open(newer.page) }
+        }
+    }
     @objc func saveDesktop() { UserDefaults.standard.set("desktop", forKey: "saveLocation") }
     @objc func saveDownloads() { UserDefaults.standard.set("downloads", forKey: "saveLocation") }
     @objc func toggleCopy() {
@@ -752,7 +828,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 // Two command-line modes for testing the image pipeline without taking a screenshot:
 //   Clipframe --style in.png out.png [scale]   applies the corner, border and shadow styling
 //   Clipframe --pad in.png out.png             treats the outer 32px as the surroundings and pads with their colour
+//   Clipframe --check-update                   asks GitHub for the newest release, as the daily check does
 let args = CommandLine.arguments
+if args.count >= 2, args[1] == "--check-update" {
+    // Test: asks GitHub as the app does, and reports what it found.
+    Updater.shared.check { newer, ok in
+        print(ok ? "this is \(Updater.shared.currentVersion); newer release: \(newer.map { "\($0.version) at \($0.page)" } ?? "none")" : "check failed")
+        exit(ok ? 0 : 1)
+    }
+    RunLoop.main.run()
+}
 if args.count >= 4, args[1] == "--pad" {
     guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: args[2]) as CFURL, nil),
           let big = CGImageSourceCreateImageAtIndex(src, 0, nil) else { print("can't read \(args[2])"); exit(1) }
