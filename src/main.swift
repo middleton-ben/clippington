@@ -210,11 +210,16 @@ final class OverlayView: NSView {
     private var segmentRects: [NSRect] = []
     private func drawHintBar(_ hint: String) {
         let dim: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.white.withAlphaComponent(0.6)]
-        let suffix = NSAttributedString(string: "⌥ to switch", attributes: dim)
         let hintText = NSAttributedString(string: hint, attributes: attrs)
-        let widths = modeTitles.map { ($0 as NSString).size(withAttributes: attrs).width + 24 }
+        // The mode you're not in shows ⌥ beside its name, as the key that switches to it.
+        let labels = modeTitles.enumerated().map { i, title -> NSAttributedString in
+            let l = NSMutableAttributedString(string: title, attributes: attrs)
+            if (i == 1) != drawMode { l.append(NSAttributedString(string: "  ⌥", attributes: dim)) }
+            return l
+        }
+        let widths = labels.map { $0.size().width + 24 }
         let height: CGFloat = 28, gap: CGFloat = 8
-        let switchWidth = 2 + widths.reduce(0, +) + 10 + suffix.size().width + 12
+        let switchWidth = 4 + widths.reduce(0, +)
         let hintWidth = hintText.size().width + 24
         let left = max(4, bounds.midX - (switchWidth + gap + hintWidth) / 2)
         let switchBox = NSRect(x: left, y: 28, width: switchWidth, height: height)
@@ -225,15 +230,14 @@ final class OverlayView: NSView {
         let active = NSColor(srgbRed: 0xC2 / 255, green: 0x41 / 255, blue: 0x0C / 255, alpha: 1)   // the label pill's deep ember
         var x = switchBox.minX + 2
         segmentRects = []
-        for (i, title) in modeTitles.enumerated() {
+        for (i, label) in labels.enumerated() {
             let r = NSRect(x: x, y: switchBox.minY + 2, width: widths[i], height: height - 4)
             segmentRects.append(r)
             if (i == 1) == drawMode { active.setFill(); NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill() }
-            let t = (title as NSString).size(withAttributes: attrs)
-            (title as NSString).draw(at: NSPoint(x: r.midX - t.width / 2, y: r.midY - t.height / 2), withAttributes: attrs)
+            let t = label.size()
+            label.draw(at: NSPoint(x: r.midX - t.width / 2, y: r.midY - t.height / 2))
             x += widths[i]
         }
-        suffix.draw(at: NSPoint(x: x + 10, y: switchBox.midY - suffix.size().height / 2))
         hintText.draw(at: NSPoint(x: hintBox.minX + 12, y: hintBox.midY - hintText.size().height / 2))
     }
 
