@@ -1025,30 +1025,35 @@ func registerHotKey() {
 
 // MARK: - Menu bar icon
 
-/// The menu bar icon: a viewfinder frame around a rounded square. Drawn at 18 × 18 points as a
-/// template image, so macOS colours it for light and dark menu bars and for the highlight while
-/// the menu is open.
+/// The menu bar icon: a bow tie whose knot is the glass square from the app icon. It is 24 points
+/// wide, wider than the usual square, so the wings have room to read as a bow tie at this size.
+/// It is a template image, so macOS colours it for light and dark menu bars and for the highlight
+/// while the menu is open.
 func menuBarImage() -> NSImage {
-    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+    let width: CGFloat = 24, cy: CGFloat = 9, knotSize: CGFloat = 8
+    let image = NSImage(size: NSSize(width: width, height: 18), flipped: true) { _ in
         guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-        let frame = CGRect(x: 1.5, y: 1.5, width: 15, height: 15)
-        let arm: CGFloat = 4.2
-        let corners = CGMutablePath()
-        corners.move(to: CGPoint(x: frame.minX, y: frame.minY + arm))
-        corners.addLine(to: CGPoint(x: frame.minX, y: frame.minY))
-        corners.addLine(to: CGPoint(x: frame.minX + arm, y: frame.minY))
-        corners.move(to: CGPoint(x: frame.maxX, y: frame.maxY - arm))
-        corners.addLine(to: CGPoint(x: frame.maxX, y: frame.maxY))
-        corners.addLine(to: CGPoint(x: frame.maxX - arm, y: frame.maxY))
-        ctx.setStrokeColor(NSColor.black.cgColor)
-        ctx.addPath(corners); ctx.setLineWidth(1.6); ctx.setLineCap(.round); ctx.setLineJoin(.round); ctx.strokePath()
+        let knot = CGRect(x: width / 2 - knotSize / 2, y: cy - knotSize / 2, width: knotSize, height: knotSize)
+        func wing(_ dir: CGFloat) -> CGPath {
+            // Narrow beside the knot, wide at the outside, with a gently curved outer edge.
+            let inner = width / 2 + dir * (knotSize / 2 + 1.4), outer = width / 2 + dir * (width / 2 - 1.3)
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: inner, y: cy - 1.6))
+            p.addLine(to: CGPoint(x: outer, y: cy - 4.4))
+            p.addQuadCurve(to: CGPoint(x: outer, y: cy + 4.4), control: CGPoint(x: outer - dir * 1.5, y: cy))
+            p.addLine(to: CGPoint(x: inner, y: cy + 1.6))
+            p.closeSubpath()
+            // A thin stroke joined to the wing rounds off its points, as on the app icon.
+            return p.union(p.copy(strokingWithWidth: 0.9, lineCap: .round, lineJoin: .round, miterLimit: 10))
+        }
+        ctx.setFillColor(NSColor.black.cgColor)
+        ctx.addPath(wing(-1)); ctx.addPath(wing(1)); ctx.fillPath()
 
-        // The square fades from solid at the top left, which reads as glass once macOS tints it.
-        let square = frame.insetBy(dx: 3.2, dy: 3.2)
-        ctx.addPath(CGPath(roundedRect: square, cornerWidth: square.width * 0.226, cornerHeight: square.width * 0.226, transform: nil))
+        // The knot fades from solid at the top left, which reads as glass once macOS tints it.
+        ctx.addPath(CGPath(roundedRect: knot, cornerWidth: 2.2, cornerHeight: 2.2, transform: nil))
         ctx.clip()
         let fade = CGGradient(colorsSpace: nil, colors: [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0.35)] as CFArray, locations: [0, 1])!
-        ctx.drawLinearGradient(fade, start: CGPoint(x: square.minX, y: square.minY), end: CGPoint(x: square.maxX, y: square.maxY), options: [])
+        ctx.drawLinearGradient(fade, start: CGPoint(x: knot.minX, y: knot.minY), end: CGPoint(x: knot.maxX, y: knot.maxY), options: [])
         return true
     }
     image.isTemplate = true
@@ -1113,7 +1118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)   // the icon is wider than a square
         item.button?.image = menuBarImage()
         let menu = NSMenu()
         menu.delegate = self
