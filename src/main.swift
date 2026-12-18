@@ -4,7 +4,7 @@
 // Press Option to switch to drawing your own area, and again to switch back.
 // Hold Shift to add 16pt of padding in the surrounding background colour.
 // Click to capture. Every capture gets a rounded corner, a hairline border and a soft shadow,
-// and is saved to the Desktop (or Downloads) and copied to the clipboard.
+// and is saved to the Desktop, Downloads, both or neither, and copied to the clipboard.
 
 import Cocoa
 import Carbon.HIToolbox
@@ -333,7 +333,7 @@ final class Capturer {
         // ⌘ is usually still held from ⌘⇧2 when the overlay opens. Only a fresh press captures.
         commandDown = NSEvent.modifierFlags.contains(.command)
         optionDown = NSEvent.modifierFlags.contains(.option)
-        isDrawing = false
+        isDrawing = UserDefaults.standard.string(forKey: "startMode") == "draw"
         drawStart = nil; drawnRect = nil
         resolver.resetDepth()
         for screen in NSScreen.screens {
@@ -719,21 +719,57 @@ enum Styler {
 // MARK: - Saving
 
 enum Saver {
-    static var directory: URL {
+    // Desktop and Downloads each have their own switch. Before they did, one setting chose between the
+    // two, so its value decides where a screenshot goes until either switch is first changed.
+    static var toDesktop: Bool { UserDefaults.standard.object(forKey: "saveToDesktop") as? Bool ?? (UserDefaults.standard.string(forKey: "saveLocation") != "downloads") }
+    static var toDownloads: Bool { UserDefaults.standard.object(forKey: "saveToDownloads") as? Bool ?? (UserDefaults.standard.string(forKey: "saveLocation") == "downloads") }
+    static var keepsFile: Bool { toDesktop || toDownloads }
+    /// With both folders off, the image only goes on the clipboard, so the clipboard can't be switched off too.
+    static var copies: Bool { !keepsFile || (UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true) }
+
+    /// The folders a new screenshot is saved to. With both switched off, the file still goes in a private
+    /// temporary folder, because the corner thumbnail needs a file to open, drag out, mark up or share.
+    /// Dragging the thumbnail into a folder is how to keep one after all.
+    static var directories: [URL] {
         let fm = FileManager.default
-        let useDownloads = UserDefaults.standard.string(forKey: "saveLocation") == "downloads"
-        return fm.urls(for: useDownloads ? .downloadsDirectory : .desktopDirectory, in: .userDomainMask)[0]
+        var dirs: [URL] = []
+        if toDesktop { dirs.append(fm.urls(for: .desktopDirectory, in: .userDomainMask)[0]) }
+        if toDownloads { dirs.append(fm.urls(for: .downloadsDirectory, in: .userDomainMask)[0]) }
+        if !dirs.isEmpty { return dirs }
+        let tmp = fm.temporaryDirectory.appendingPathComponent("Clippington", isDirectory: true)
+        try? fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        // Clear out unsaved screenshots older than a day. Newer ones may still be on screen as a thumbnail.
+        let old = Date().addingTimeInterval(-86400)
+        for f in (try? fm.contentsOfDirectory(at: tmp, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+            if let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d < old { try? fm.removeItem(at: f) }
+        }
+        return [tmp]
+    }
+
+    /// A screenshot saved to both folders is shown, opened and edited through its Desktop copy. This maps
+    /// that copy to its Downloads twin, so deleting or marking up one does the same to the other.
+    private static var twins: [URL: [URL]] = [:]
+    static func copies(of url: URL) -> [URL] { [url] + (twins[url.standardizedFileURL] ?? []) }
+    /// Copies an edited file over its twins, after Markup writes its changes back.
+    static func syncTwins(of url: URL) {
+        for twin in twins[url.standardizedFileURL] ?? [] {
+            try? FileManager.default.removeItem(at: twin)
+            try? FileManager.default.copyItem(at: url, to: twin)
+        }
     }
 
     static func save(_ img: CGImage, scale: CGFloat) throws -> URL {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
         let base = "Screenshot \(f.string(from: Date()))"
-        var url = directory.appendingPathComponent("\(base).png")
-        var i = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = directory.appendingPathComponent("\(base) \(i).png"); i += 1
+        // One name for every folder, so the Desktop and Downloads copies match.
+        let dirs = directories
+        var name = "\(base).png", i = 2
+        while dirs.contains(where: { FileManager.default.fileExists(atPath: $0.appendingPathComponent(name).path) }) {
+            name = "\(base) \(i).png"; i += 1
         }
+        let urls = dirs.map { $0.appendingPathComponent(name) }
+        let url = urls[0]
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
             throw NSError(domain: "Clippington", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
@@ -744,8 +780,9 @@ enum Saver {
         guard CGImageDestinationFinalize(dest) else {
             throw NSError(domain: "Clippington", code: 2, userInfo: [NSLocalizedDescriptionKey: "Couldn't encode PNG"])
         }
-        try (data as Data).write(to: url)
-        if UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true {
+        for u in urls { try (data as Data).write(to: u) }
+        if urls.count > 1 { twins[url.standardizedFileURL] = Array(urls.dropFirst()) }
+        if copies {
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.setData(data as Data, forType: .png)
@@ -892,9 +929,11 @@ final class Thumbnail: NSView, NSDraggingSource {
         }
         share.submenu = services
         menu.addItem(share)
-        add("Show in Finder", #selector(showInFinder))
-        menu.addItem(.separator())
-        add("Move to Trash", #selector(trash))
+        if Saver.keepsFile {
+            add("Show in Finder", #selector(showInFinder))
+            menu.addItem(.separator())
+            add("Move to Trash", #selector(trash))
+        }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
         // The menu runs its own loop, so by now it is closed. Start the countdown again if nothing closed the thumbnail.
         if Self.panel?.contentView === self, !hovering { Self.scheduleHide() }
@@ -925,7 +964,7 @@ final class Thumbnail: NSView, NSDraggingSource {
         Self.dismiss(animated: true)
     }
     @objc private func trash() {
-        NSWorkspace.shared.recycle([url]) { _, _ in }
+        NSWorkspace.shared.recycle(Saver.copies(of: url)) { _, _ in }
         if Feedback.lastURL == url { Feedback.lastURL = nil }
         Self.dismiss(animated: true)
     }
@@ -968,15 +1007,18 @@ final class ShareHelper: NSObject, NSSharingServiceDelegate {
             if let edited = item as? URL, edited.standardizedFileURL != url.standardizedFileURL {
                 try? FileManager.default.removeItem(at: url)
                 try? FileManager.default.copyItem(at: edited, to: url)
+                Saver.syncTwins(of: url)
             } else if let image = item as? NSImage, let tiff = image.tiffRepresentation,
                       let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
                 try? png.write(to: url)
+                Saver.syncTwins(of: url)
             } else if let provider = item as? NSItemProvider, provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                 let target = url
                 provider.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { tmp, _ in
                     guard let tmp else { return }
                     try? FileManager.default.removeItem(at: target)
                     try? FileManager.default.copyItem(at: tmp, to: target)
+                    Saver.syncTwins(of: target)
                 }
             }
         }
@@ -1137,15 +1179,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let cap = NSMenuItem(title: "Capture", action: #selector(capture), keyEquivalent: "2")
         cap.keyEquivalentModifierMask = [.command, .shift]
         menu.addItem(cap)
-        if Feedback.lastURL != nil { menu.addItem(withTitle: "Show Last Screenshot", action: #selector(showLast), keyEquivalent: "") }
+        if Feedback.lastURL != nil, Saver.keepsFile { menu.addItem(withTitle: "Show Last Screenshot", action: #selector(showLast), keyEquivalent: "") }
         menu.addItem(.separator())
-        let downloads = UserDefaults.standard.string(forKey: "saveLocation") == "downloads"
-        let desk = menu.addItem(withTitle: "Save to Desktop", action: #selector(saveDesktop), keyEquivalent: "")
-        desk.state = downloads ? .off : .on
-        let dl = menu.addItem(withTitle: "Save to Downloads", action: #selector(saveDownloads), keyEquivalent: "")
-        dl.state = downloads ? .on : .off
-        let copy = menu.addItem(withTitle: "Copy to Clipboard", action: #selector(toggleCopy), keyEquivalent: "")
-        copy.state = (UserDefaults.standard.object(forKey: "copyToClipboard") as? Bool ?? true) ? .on : .off
+        let drawFirst = UserDefaults.standard.string(forKey: "startMode") == "draw"
+        menu.addItem(withTitle: "Start in Auto-select", action: #selector(startAuto), keyEquivalent: "").state = drawFirst ? .off : .on
+        menu.addItem(withTitle: "Start in Draw Area", action: #selector(startDraw), keyEquivalent: "").state = drawFirst ? .on : .off
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Save to Desktop", action: #selector(toggleDesktop), keyEquivalent: "").state = Saver.toDesktop ? .on : .off
+        menu.addItem(withTitle: "Save to Downloads", action: #selector(toggleDownloads), keyEquivalent: "").state = Saver.toDownloads ? .on : .off
+        let copy = menu.addItem(withTitle: "Copy to Clipboard", action: Saver.keepsFile ? #selector(toggleCopy) : nil, keyEquivalent: "")
+        copy.state = Saver.copies ? .on : .off
         let thumb = menu.addItem(withTitle: "Show Thumbnail", action: #selector(toggleThumbnail), keyEquivalent: "")
         thumb.state = (UserDefaults.standard.object(forKey: "showThumbnail") as? Bool ?? true) ? .on : .off
         menu.addItem(.separator())
@@ -1195,8 +1238,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if alert.runModal() == .alertFirstButtonReturn, let newer { NSWorkspace.shared.open(newer.page) }
         }
     }
-    @objc func saveDesktop() { UserDefaults.standard.set("desktop", forKey: "saveLocation") }
-    @objc func saveDownloads() { UserDefaults.standard.set("downloads", forKey: "saveLocation") }
+    @objc func toggleDesktop() { UserDefaults.standard.set(!Saver.toDesktop, forKey: "saveToDesktop") }
+    @objc func toggleDownloads() { UserDefaults.standard.set(!Saver.toDownloads, forKey: "saveToDownloads") }
+    @objc func startAuto() { UserDefaults.standard.set("element", forKey: "startMode") }
+    @objc func startDraw() { UserDefaults.standard.set("draw", forKey: "startMode") }
     @objc func toggleThumbnail() {
         let on = UserDefaults.standard.object(forKey: "showThumbnail") as? Bool ?? true
         UserDefaults.standard.set(!on, forKey: "showThumbnail")

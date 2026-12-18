@@ -29,10 +29,10 @@ The Mac's own screenshot tool can capture a whole window. Clippington goes furth
 
 - **Capture a whole page.** Point at a web page or an app window and click. In a browser, you get the page without the tabs and toolbar around it.
 - **Capture one part of a page.** Hold Space and Clippington outlines the button, card, table or panel under your pointer. Click to capture just that.
-- **Draw your own area.** Switch from **Auto-select** to **Draw area** with the switch at the bottom of the screen, or press Option, then drag a box around anything, like ⌘⇧4.
+- **Draw your own area.** Switch from **Auto-select** to **Draw area** with the switch at the bottom of the screen, or press Option, then drag a box around anything, like ⌘⇧4. You can make Draw area the mode Clippington starts in.
 - **Styled automatically.** Each screenshot gets a 12px rounded corner, a faint 1px border and a subtle drop shadow. If the thing you capture already has rounder corners, Clippington follows them.
 - **Add breathing room.** Hold Shift to add 16px of space around the capture, filled with the colour behind it, so it looks like it was cut out cleanly.
-- **Saved and copied.** Screenshots save to your Desktop (or Downloads) and are copied to your clipboard, ready to paste.
+- **Saved and copied.** Screenshots save to your Desktop and are copied to your clipboard, ready to paste. You can save to Downloads as well or instead, or turn saving off if you only ever paste them.
 - **A thumbnail to grab.** Each new screenshot appears in the bottom-right corner for a few seconds. Click it to open the file, or drag it straight into Slack, Figma or an email. Right-click it to copy it and delete the file, draw on it with Markup, share it, show it in Finder or move it to the Trash.
 
 ## Install it
@@ -82,8 +82,9 @@ Click the menu bar icon for these.
 
 - **Capture**: start a screenshot, the same as pressing ⌘⇧2.
 - **Show Last Screenshot**: show the newest screenshot in Finder.
-- **Save to Desktop** or **Save to Downloads**: choose where screenshots go.
-- **Copy to Clipboard**: turn copying on or off. It's on to begin with.
+- **Start in Auto-select** or **Start in Draw Area**: choose which mode the screen opens in when you start a capture. Auto-select is the starting choice. You can still press ⌥ Option to switch.
+- **Save to Desktop** and **Save to Downloads**: turn saving to each folder on or off. Desktop is on to begin with. With both on, each screenshot is saved in both places. With both off, a screenshot only goes on your clipboard, and to keep one after all you drag its thumbnail into a folder.
+- **Copy to Clipboard**: turn copying on or off. It's on to begin with, and it stays on while both save options are off.
 - **Show Thumbnail**: turn the corner thumbnail on or off. It's on to begin with.
 - **Launch at Login**: open Clippington automatically when you log in to your Mac.
 - **Check for Updates…**: see whether a newer version of Clippington is out.
