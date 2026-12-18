@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" width="720" alt="Clippington on apple.com: the page is outlined, holding Space outlines the Shop gifts button, the arrow keys widen and narrow the outline, Shift adds padding, and a click captures it. A thumbnail slides into the bottom-right corner. Then Option switches to Draw area, a box is dragged around the Apple logo, and right-clicking its thumbnail shows Copy and Delete, Markup, Share, Show in Finder and Move to Trash">
+  <img src="docs/demo.gif" width="720" alt="A plain screenshot of a Shop gifts button gets rounded corners, padding, a border and a shadow. Then, on apple.com, Clippington outlines the button, widens the outline to the hero text and back, adds padding with Shift, and on a click the styled screenshot flies into the corner thumbnail. Option switches to Draw area and a box dragged around the Apple logo is captured the same way. It ends on both screenshots and the words Clippington, press Command Shift 2 on any Mac app">
 </p>
 
 ## What it does
