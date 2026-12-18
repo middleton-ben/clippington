@@ -80,12 +80,13 @@ Clippington lives in your menu bar, at the top right of your screen, as a small 
 
 Click the menu bar icon for these.
 
-- **Capture**: start a screenshot, the same as pressing ⌘⇧2.
+- **Capture**: start a screenshot, the same as pressing ⌘⇧2 or the shortcut you chose.
 - **Show Last Screenshot**: show the newest screenshot in Finder.
 - **Start in Auto-select** or **Start in Draw Area**: choose which mode the screen opens in when you start a capture. Auto-select is the starting choice. You can still press ⌥ Option to switch.
 - **Save to Desktop** and **Save to Downloads**: turn saving to each folder on or off. Desktop is on to begin with. With both on, each screenshot is saved in both places. With both off, a screenshot only goes on your clipboard, and to keep one after all you drag its thumbnail into a folder.
 - **Copy to Clipboard**: turn copying on or off. It's on to begin with, and it stays on while both save options are off.
 - **Show Thumbnail**: turn the corner thumbnail on or off. It's on to begin with.
+- **Change Shortcut…**: choose a different key combination for starting a capture. Press the new combination, then click **Done**. It needs ⌘ Command, ⌃ Control or ⌥ Option, unless it's a function key. **Use ⌘⇧2** puts it back.
 - **Launch at Login**: open Clippington automatically when you log in to your Mac.
 - **Check for Updates…**: see whether a newer version of Clippington is out.
 - **Quit Clippington**

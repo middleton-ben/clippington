@@ -330,7 +330,7 @@ final class Capturer {
         isActive = true
         elementMode = false
         padded = NSEvent.modifierFlags.contains(.shift)
-        // ⌘ is usually still held from ⌘⇧2 when the overlay opens. Only a fresh press captures.
+        // ⌘ is usually still held from the shortcut (⌘⇧2 unless changed) when the overlay opens. Only a fresh press captures.
         commandDown = NSEvent.modifierFlags.contains(.command)
         optionDown = NSEvent.modifierFlags.contains(.option)
         isDrawing = UserDefaults.standard.string(forKey: "startMode") == "draw"
@@ -1052,17 +1052,266 @@ enum Permissions {
     }
 }
 
-// MARK: - Hotkey (⌘⇧2)
+// MARK: - Shortcut
+
+/// The key combination that starts a capture from any app. It is ⌘⇧2 until the person records
+/// another in the Capture Shortcut window, and is saved as a key code plus modifier keys.
+struct Shortcut: Equatable {
+    var keyCode: UInt32
+    var modifiers: NSEvent.ModifierFlags
+
+    static let standard = Shortcut(keyCode: UInt32(kVK_ANSI_2), modifiers: [.command, .shift])
+    static let relevant: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+
+    static var current: Shortcut {
+        get {
+            let d = UserDefaults.standard
+            guard let key = d.object(forKey: "shortcutKey") as? Int, let mods = d.object(forKey: "shortcutModifiers") as? UInt else { return .standard }
+            return Shortcut(keyCode: UInt32(key), modifiers: NSEvent.ModifierFlags(rawValue: mods).intersection(relevant))
+        }
+        set {
+            UserDefaults.standard.set(Int(newValue.keyCode), forKey: "shortcutKey")
+            UserDefaults.standard.set(newValue.modifiers.rawValue, forKey: "shortcutModifiers")
+        }
+    }
+
+    private static let named: [Int: String] = [
+        kVK_Space: "Space", kVK_Return: "↩", kVK_Tab: "⇥", kVK_Delete: "⌫", kVK_ForwardDelete: "⌦", kVK_Escape: "⎋",
+        kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓",
+        kVK_Home: "↖", kVK_End: "↘", kVK_PageUp: "⇞", kVK_PageDown: "⇟",
+        kVK_F1: "F1", kVK_F2: "F2", kVK_F3: "F3", kVK_F4: "F4", kVK_F5: "F5", kVK_F6: "F6", kVK_F7: "F7", kVK_F8: "F8",
+        kVK_F9: "F9", kVK_F10: "F10", kVK_F11: "F11", kVK_F12: "F12", kVK_F13: "F13", kVK_F14: "F14", kVK_F15: "F15",
+        kVK_F16: "F16", kVK_F17: "F17", kVK_F18: "F18", kVK_F19: "F19", kVK_F20: "F20",
+    ]
+    private static let functionKeys: [Int: Int] = [
+        kVK_F1: NSF1FunctionKey, kVK_F2: NSF2FunctionKey, kVK_F3: NSF3FunctionKey, kVK_F4: NSF4FunctionKey,
+        kVK_F5: NSF5FunctionKey, kVK_F6: NSF6FunctionKey, kVK_F7: NSF7FunctionKey, kVK_F8: NSF8FunctionKey,
+        kVK_F9: NSF9FunctionKey, kVK_F10: NSF10FunctionKey, kVK_F11: NSF11FunctionKey, kVK_F12: NSF12FunctionKey,
+        kVK_LeftArrow: NSLeftArrowFunctionKey, kVK_RightArrow: NSRightArrowFunctionKey, kVK_UpArrow: NSUpArrowFunctionKey,
+        kVK_DownArrow: NSDownArrowFunctionKey, kVK_Home: NSHomeFunctionKey, kVK_End: NSEndFunctionKey,
+        kVK_PageUp: NSPageUpFunctionKey, kVK_PageDown: NSPageDownFunctionKey, kVK_ForwardDelete: NSDeleteFunctionKey,
+    ]
+
+    /// The character the key types on the current keyboard layout with no modifiers, such as "2" or "a".
+    /// Uses the layout rather than a fixed table, so the shortcut shows correctly on AZERTY and other keyboards.
+    private var typedCharacter: String? {
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(ptr).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { raw -> String? in
+            guard let layout = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return nil }
+            var dead: UInt32 = 0, length = 0
+            var chars = [UniChar](repeating: 0, count: 4)
+            let status = UCKeyTranslate(layout, UInt16(keyCode), UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
+                                        OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, chars.count, &length, &chars)
+            guard status == noErr, length > 0 else { return nil }
+            let s = String(utf16CodeUnits: chars, count: length).trimmingCharacters(in: .whitespacesAndNewlines)
+            return s.isEmpty ? nil : s
+        }
+    }
+
+    var keyName: String { Self.named[Int(keyCode)] ?? typedCharacter?.uppercased() ?? "Key \(keyCode)" }
+
+    /// The shortcut written the way macOS menus write one, such as ⌘⇧2.
+    var display: String {
+        var s = ""
+        if modifiers.contains(.control) { s += "⌃" }
+        if modifiers.contains(.option) { s += "⌥" }
+        if modifiers.contains(.shift) { s += "⇧" }
+        if modifiers.contains(.command) { s += "⌘" }
+        return s + keyName
+    }
+
+    /// The menu item's key equivalent, so the Capture item shows the shortcut beside it. Empty for a key
+    /// a menu can't show, which only leaves the item without a hint.
+    var menuKey: String {
+        if let f = Self.functionKeys[Int(keyCode)], let u = UnicodeScalar(f) { return String(Character(u)) }
+        if Self.named[Int(keyCode)] != nil { return Int(keyCode) == kVK_Space ? " " : "" }
+        return typedCharacter?.lowercased() ?? ""
+    }
+
+    /// A shortcut must use ⌘, ⌃ or ⌥, or be a function key, so it can't fire while someone is typing.
+    var isUsable: Bool {
+        // F-key codes aren't in order (F1 is 122, F20 is 90), so they are listed rather than given as a range.
+        let fKeys = [kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+                     kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20]
+        let isFunctionKey = fKeys.contains(Int(keyCode))
+        return isFunctionKey || !modifiers.intersection([.command, .control, .option]).isEmpty
+    }
+
+    /// macOS's own screenshot shortcuts. macOS takes them before any app sees them, so they would never reach Clippington.
+    var isMacScreenshotShortcut: Bool {
+        let keys = [kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6].map(UInt32.init)
+        return keys.contains(keyCode) && modifiers.contains([.command, .shift])
+    }
+
+    var carbonModifiers: UInt32 {
+        var m: Int = 0
+        if modifiers.contains(.command) { m |= cmdKey }
+        if modifiers.contains(.shift) { m |= shiftKey }
+        if modifiers.contains(.option) { m |= optionKey }
+        if modifiers.contains(.control) { m |= controlKey }
+        return UInt32(m)
+    }
+}
+
+// MARK: - Hotkey
 
 var hotKeyRef: EventHotKeyRef?
-func registerHotKey() {
-    var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-        DispatchQueue.main.async { Capturer.shared.toggle() }
-        return noErr
-    }, 1, &spec, nil, nil)
+private var hotKeyHandlerInstalled = false
+
+/// Registers the saved shortcut with macOS, replacing any earlier one. Returns false if macOS refuses it,
+/// which happens when another app has already registered the same combination.
+@discardableResult
+func registerHotKey(_ shortcut: Shortcut = .current) -> Bool {
+    if !hotKeyHandlerInstalled {
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            DispatchQueue.main.async { Capturer.shared.toggle() }
+            return noErr
+        }, 1, &spec, nil, nil)
+        hotKeyHandlerInstalled = true
+    }
+    unregisterHotKey()
     let id = EventHotKeyID(signature: OSType(0x434C_4652), id: 1)
-    RegisterEventHotKey(UInt32(kVK_ANSI_2), UInt32(cmdKey | shiftKey), id, GetApplicationEventTarget(), 0, &hotKeyRef)
+    return RegisterEventHotKey(shortcut.keyCode, shortcut.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef) == noErr
+}
+
+func unregisterHotKey() {
+    if let ref = hotKeyRef { UnregisterEventHotKey(ref); hotKeyRef = nil }
+}
+
+// MARK: - Shortcut window
+
+/// A small window for changing the capture shortcut. While it is open the shortcut is switched off, so
+/// pressing the current combination records it instead of starting a capture.
+final class ShortcutWindow: NSObject, NSWindowDelegate {
+    static let shared = ShortcutWindow()
+    private var window: NSPanel?
+    private var monitor: Any?
+    private let keys = NSTextField(labelWithString: "")
+    private let message = NSTextField(wrappingLabelWithString: "")
+    private var pending = Shortcut.current
+
+    func show() {
+        if window == nil { build() }
+        pending = .current
+        unregisterHotKey()
+        update(note: "Press a new key combination. It needs ⌘ Command, ⌃ Control or ⌥ Option, unless it's a function key.")
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.window else { return event }
+            self.record(event)
+            return nil
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.center()
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func build() {
+        let w = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 196), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "Capture Shortcut"
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        w.hidesOnDeactivate = false
+
+        let box = NSBox()
+        box.boxType = .custom
+        box.cornerRadius = 10
+        box.borderColor = .separatorColor
+        box.fillColor = .controlBackgroundColor
+        box.borderWidth = 1
+        box.translatesAutoresizingMaskIntoConstraints = false
+        keys.font = .systemFont(ofSize: 26, weight: .medium)
+        keys.alignment = .center
+        keys.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(keys)
+
+        message.font = .systemFont(ofSize: 12)
+        message.textColor = .secondaryLabelColor
+        message.alignment = .center
+        message.translatesAutoresizingMaskIntoConstraints = false
+
+        let reset = NSButton(title: "Use \(Shortcut.standard.display)", target: self, action: #selector(resetToStandard))
+        let done = NSButton(title: "Done", target: self, action: #selector(finish))
+        done.keyEquivalent = "\r"
+        let buttons = NSStackView(views: [reset, done])
+        buttons.spacing = 8
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+
+        let v = w.contentView!
+        [box, message, buttons].forEach(v.addSubview)
+        NSLayoutConstraint.activate([
+            box.topAnchor.constraint(equalTo: v.topAnchor, constant: 20),
+            box.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 20),
+            box.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
+            box.heightAnchor.constraint(equalToConstant: 64),
+            keys.centerXAnchor.constraint(equalTo: box.centerXAnchor),
+            keys.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+            message.topAnchor.constraint(equalTo: box.bottomAnchor, constant: 12),
+            message.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 24),
+            message.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -24),
+            buttons.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
+            buttons.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -16),
+        ])
+        window = w
+    }
+
+    private func update(note: String, warning: Bool = false) {
+        keys.stringValue = pending.display
+        message.stringValue = note
+        message.textColor = warning ? .systemRed : .secondaryLabelColor
+    }
+
+    private func record(_ event: NSEvent) {
+        let mods = event.modifierFlags.intersection(Shortcut.relevant)
+        // Return with no modifiers confirms, and Escape closes, as in any macOS dialog.
+        if mods.isEmpty, Int(event.keyCode) == kVK_Return { finish(); return }
+        if mods.isEmpty, Int(event.keyCode) == kVK_Escape { cancel(); return }
+        let candidate = Shortcut(keyCode: UInt32(event.keyCode), modifiers: mods)
+        if !candidate.isUsable {
+            update(note: "\(candidate.display) would fire while you type. Add ⌘ Command, ⌃ Control or ⌥ Option.", warning: true)
+        } else if candidate.isMacScreenshotShortcut {
+            update(note: "macOS uses \(candidate.display) for its own screenshots. Choose another.", warning: true)
+        } else if !registerHotKey(candidate) {
+            update(note: "Another app already uses \(candidate.display). Choose another.", warning: true)
+        } else {
+            // It registered, which proves it is free. Switch it off again until Done, so it can still be re-recorded.
+            unregisterHotKey()
+            pending = candidate
+            update(note: "Click Done to use \(candidate.display), or press another combination.")
+        }
+    }
+
+    @objc private func resetToStandard() {
+        pending = .standard
+        update(note: "Click Done to go back to \(Shortcut.standard.display).")
+    }
+
+    @objc private func finish() {
+        if registerHotKey(pending) {
+            Shortcut.current = pending
+        } else {
+            registerHotKey(.current)
+        }
+        close()
+    }
+
+    private func cancel() {
+        registerHotKey(.current)
+        close()
+    }
+
+    private func close() {
+        if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
+        window?.orderOut(nil)
+    }
+
+    /// Closing with the red button keeps the shortcut as it was.
+    func windowWillClose(_ notification: Notification) {
+        if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
+        if hotKeyRef == nil { registerHotKey(.current) }
+    }
 }
 
 // MARK: - Menu bar icon
@@ -1176,8 +1425,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(withTitle: "Update Available: Clippington \(update.version)…", action: #selector(openUpdate), keyEquivalent: "")
             menu.addItem(.separator())
         }
-        let cap = NSMenuItem(title: "Capture", action: #selector(capture), keyEquivalent: "2")
-        cap.keyEquivalentModifierMask = [.command, .shift]
+        let shortcut = Shortcut.current
+        let cap = NSMenuItem(title: "Capture", action: #selector(capture), keyEquivalent: shortcut.menuKey)
+        cap.keyEquivalentModifierMask = shortcut.modifiers
         menu.addItem(cap)
         if Feedback.lastURL != nil, Saver.keepsFile { menu.addItem(withTitle: "Show Last Screenshot", action: #selector(showLast), keyEquivalent: "") }
         menu.addItem(.separator())
@@ -1192,6 +1442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let thumb = menu.addItem(withTitle: "Show Thumbnail", action: #selector(toggleThumbnail), keyEquivalent: "")
         thumb.state = (UserDefaults.standard.object(forKey: "showThumbnail") as? Bool ?? true) ? .on : .off
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Change Shortcut…", action: #selector(changeShortcut), keyEquivalent: "")
         let login = menu.addItem(withTitle: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         switch SMAppService.mainApp.status {
         case .enabled: login.state = .on
@@ -1204,6 +1455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func capture() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { Capturer.shared.start() } }
+    @objc func changeShortcut() { ShortcutWindow.shared.show() }
     @objc func showLast() { if let u = Feedback.lastURL { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
     @objc func toggleLaunchAtLogin() {
         let service = SMAppService.mainApp
