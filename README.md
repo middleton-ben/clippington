@@ -35,7 +35,7 @@ The Mac's own screenshot tool can capture a whole window. Clippington goes furth
 - **Saved and copied.** Screenshots save to your Desktop and are copied to your clipboard, ready to paste. You can save to Downloads as well or instead, or turn saving off if you only ever paste them.
 - **A thumbnail to grab.** Each new screenshot appears in the bottom-right corner for a few seconds. Click it to open the file, or drag it straight into Slack, Figma or an email. Right-click it to copy it and delete the file, draw on it with Markup, share it, show it in Finder or move it to the Trash.
 
-## Install it
+## How to install
 
 1. **Download** [Clippington.zip](https://github.com/middleton-ben/clippington/releases/latest/download/Clippington.zip) and double-click it to unzip it.
 2. **Drag Clippington into your Applications folder.**
@@ -62,7 +62,7 @@ If Clippington still says it is missing a permission, quit it from the menu bar 
 Clippington lives in your menu bar, at the top right of your screen, as a small bow tie icon. It has no window of its own.
 
 1. **Press ⌘ Command + ⇧ Shift + 2**, or click the menu bar icon and choose **Capture**. The screen dims.
-2. **Move your pointer** over what you want. A blue outline shows what will be captured.
+2. **Move your pointer** over what you want. An outline shows what will be captured.
 3. **Click**, or press **⌘ Command**, to take the screenshot. You hear a shutter sound, and the file appears on your Desktop.
 
 ### While you're choosing
